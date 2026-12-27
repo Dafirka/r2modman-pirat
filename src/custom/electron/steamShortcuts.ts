@@ -3,14 +3,29 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import * as vdf from '@node-steam/vdf';
-import { parseShortcutsVdfBuffer, SteamShortcutEntry } from '../steam/shortcutsVdf';
+import {
+    parseShortcutsVdfBuffer,
+    ShortcutSelector,
+    SteamShortcutEntry,
+    updateShortcutLaunchOptionsInBuffer,
+} from '../steam/shortcutsVdf';
+import { isSteamProcessName } from '../steam/steamLaunch';
 
 export interface ListShortcutsResult {
     ok: boolean;
     shortcuts: SteamShortcutEntry[];
     sourcePath?: string;
     steamDirectory?: string;
+    reason?: string;
+}
+
+export interface ApplyLaunchOptionsResult {
+    ok: boolean;
+    sourcePath?: string;
+    backupPath?: string;
+    steamRunning?: boolean;
     reason?: string;
 }
 
@@ -152,6 +167,123 @@ async function findShortcutsPath(steamBase: string): Promise<string | null> {
     return newest?.path ?? null;
 }
 
+async function resolveShortcutsLocation(providedDirectory?: string | null): Promise<{ steamBase: string; shortcutsPath: string } | null> {
+    const steamBase = findSteamBase(providedDirectory);
+    if (steamBase === null) {
+        return null;
+    }
+    const shortcutsPath = await findShortcutsPath(steamBase);
+    if (shortcutsPath === null) {
+        return null;
+    }
+    return { steamBase, shortcutsPath };
+}
+
+function isSteamProcessRunning(): boolean {
+    try {
+        if (process.platform === 'linux') {
+            const entries = fs.readdirSync('/proc');
+            for (const entry of entries) {
+                if (!/^\d+$/.test(entry)) {
+                    continue;
+                }
+                try {
+                    const comm = fs.readFileSync(path.join('/proc', entry, 'comm'), 'utf8');
+                    if (isSteamProcessName(comm)) {
+                        return true;
+                    }
+                } catch {
+                    // Process disappeared while scanning; ignore.
+                }
+            }
+            return false;
+        }
+        if (process.platform === 'win32') {
+            const result = spawnSync('tasklist', ['/FI', 'IMAGENAME eq steam.exe', '/NH'], {
+                encoding: 'utf8',
+                timeout: 1500,
+            });
+            return /steam\.exe/i.test(result.stdout ?? '');
+        }
+        if (process.platform === 'darwin') {
+            const result = spawnSync('pgrep', ['-x', 'Steam'], { timeout: 1500 });
+            return result.status === 0;
+        }
+    } catch {
+        // If process detection fails, be conservative and do not overwrite.
+        return true;
+    }
+    return false;
+}
+
+async function applyLaunchOptions(
+    providedDirectory: string | null | undefined,
+    selector: ShortcutSelector,
+    launchOptions: string,
+): Promise<ApplyLaunchOptionsResult> {
+    const location = await resolveShortcutsLocation(providedDirectory);
+    if (location === null) {
+        return { ok: false, reason: 'shortcuts.vdf or Steam directory was not found' };
+    }
+    if (!selector || typeof selector !== 'object' || typeof launchOptions !== 'string') {
+        return { ok: false, reason: 'Invalid LaunchOptions request', sourcePath: location.shortcutsPath };
+    }
+    if (isSteamProcessRunning()) {
+        return {
+            ok: false,
+            reason: 'steam-running',
+            steamRunning: true,
+            sourcePath: location.shortcutsPath,
+        };
+    }
+
+    const original = await fsp.readFile(location.shortcutsPath);
+    let updated: Uint8Array;
+    try {
+        updated = updateShortcutLaunchOptionsInBuffer(original, selector, launchOptions);
+    } catch (error: any) {
+        return {
+            ok: false,
+            reason: typeof error?.message === 'string' ? error.message : String(error),
+            sourcePath: location.shortcutsPath,
+        };
+    }
+
+    const backupPath = `${location.shortcutsPath}.bak`;
+    const tempPath = `${location.shortcutsPath}.tmp-${process.pid}-${Date.now()}`;
+    try {
+        const stat = await fsp.stat(location.shortcutsPath);
+        await fsp.copyFile(location.shortcutsPath, backupPath);
+        await fsp.writeFile(tempPath, Buffer.from(updated), { mode: stat.mode });
+        await fsp.chmod(tempPath, stat.mode);
+        if (isSteamProcessRunning()) {
+            await fsp.rm(tempPath, { force: true }).catch(() => undefined);
+            return {
+                ok: false,
+                reason: 'steam-running',
+                steamRunning: true,
+                sourcePath: location.shortcutsPath,
+                backupPath,
+            };
+        }
+        await fsp.rename(tempPath, location.shortcutsPath);
+        return {
+            ok: true,
+            sourcePath: location.shortcutsPath,
+            backupPath,
+            steamRunning: false,
+        };
+    } catch (error: any) {
+        await fsp.rm(tempPath, { force: true }).catch(() => undefined);
+        return {
+            ok: false,
+            reason: typeof error?.message === 'string' ? error.message : String(error),
+            sourcePath: location.shortcutsPath,
+            backupPath,
+        };
+    }
+}
+
 async function listShortcuts(providedDirectory?: string | null): Promise<ListShortcutsResult> {
     const steamBase = findSteamBase(providedDirectory);
     if (steamBase === null) {
@@ -210,5 +342,16 @@ export function hookCustomSteamIpc(window: BrowserWindow): void {
 
     ipcMain.handle('custom:steam:listShortcuts', async (_event, steamDirectory?: string | null) => {
         return await listShortcuts(steamDirectory);
+    });
+
+    ipcMain.handle('custom:steam:applyLaunchOptions', async (
+        _event,
+        request: { steamDirectory?: string | null; selector?: ShortcutSelector; launchOptions?: string },
+    ) => {
+        return await applyLaunchOptions(
+            request?.steamDirectory ?? null,
+            request?.selector ?? {},
+            request?.launchOptions ?? '',
+        );
     });
 }

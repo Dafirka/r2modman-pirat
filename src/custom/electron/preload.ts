@@ -28,6 +28,8 @@ export const customBridge = {
     steam: {
         listShortcuts: (steamDirectory?: string | null) =>
             ipcRenderer.invoke('custom:steam:listShortcuts', steamDirectory ?? null),
+        applyLaunchOptions: (request: any) =>
+            ipcRenderer.invoke('custom:steam:applyLaunchOptions', request),
     },
     runners: {
         detect: (options?: { steamDirectory?: string | null }) =>

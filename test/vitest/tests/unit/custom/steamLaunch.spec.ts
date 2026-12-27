@@ -3,6 +3,7 @@ import {
     buildSteamLaunchStrategies,
     describeSteamLaunchStrategy,
     formatSteamLaunchFailures,
+    isSteamProcessName,
     sanitizeExternalEnv,
 } from '../../../../../src/custom/steam/steamLaunch';
 
@@ -101,6 +102,14 @@ describe('Steam launch strategy selection', () => {
             hasSteamSchemeHandler: false,
         });
         expect(strategies.map(strategy => strategy.kind)).toEqual(['shell']);
+    });
+
+    test('detects Steam process names', () => {
+        expect(isSteamProcessName('steam')).toBe(true);
+        expect(isSteamProcessName('steamwebhelper')).toBe(true);
+        expect(isSteamProcessName('steam.sh')).toBe(true);
+        expect(isSteamProcessName('r2modman')).toBe(false);
+        expect(isSteamProcessName('wine')).toBe(false);
     });
 
     test('formats diagnostics with every failed strategy', () => {

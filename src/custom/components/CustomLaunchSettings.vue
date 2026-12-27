@@ -1,5 +1,5 @@
 <script lang="ts" setup>
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import SettingsViewWrapper from '../../components/settings-components/SettingsViewWrapper.vue';
 import { getStore } from '../../providers/generic/store/StoreProvider';
 import { State } from '../../store';
@@ -10,6 +10,7 @@ import InteractionProvider from '../../providers/ror2/system/InteractionProvider
 import FsProvider from '../../providers/generic/file/FsProvider';
 import path from '../../providers/node/path/path';
 import R2Error from '../../model/errors/R2Error';
+import Profile from '../../model/Profile';
 import { useCustomI18n } from './useCustomI18n';
 import {
     CUSTOM_LAUNCH_MODES,
@@ -23,6 +24,8 @@ import {
     saveProfileCustomSettings,
 } from '../settings/CustomSettingsService';
 import { parseSteamShortcutId } from '../steam/steamIds';
+import { SteamLaunchOptionsMode } from '../steam/steamLaunchOptions';
+import { buildThirdPartyLaunchOptionsPreview } from '../steam/thirdPartyLaunchOptions';
 
 interface SteamShortcutEntry {
     shortcutId: string;
@@ -86,6 +89,16 @@ const detectedRunners = ref<DetectedRunner[]>([]);
 const runnersLoading = ref(false);
 const runnersMessage = ref('');
 
+const launchOptionsMode = ref<SteamLaunchOptionsMode>('modded');
+const launchOptionsPreview = ref('');
+const launchOptionsPreviewError = ref('');
+const launchOptionsPreviewLoading = ref(false);
+const launchOptionsCopied = ref(false);
+const launchOptionsApplying = ref(false);
+const launchOptionsApplyMessage = ref('');
+const launchOptionsApplyWarning = ref(false);
+let copiedTimer: ReturnType<typeof setTimeout> | null = null;
+
 const selectedDetectedRunnerPath = computed(() => {
     const current = wrapperCommand.value.trim();
     if (current.length === 0) {
@@ -120,6 +133,11 @@ const isVisible = computed(() => {
         'AppID',
         t('shortcutGameIdPreview'),
         t('thirdPartyArgsHint'),
+        t('thirdPartyLaunchOptionsMode'),
+        t('copySteamLaunchOptions'),
+        t('applyLaunchOptionsToShortcut'),
+        'LaunchOptions',
+        'WINEDLLOVERRIDES',
         'BepInEx',
         'MelonLoader',
         'wine',
@@ -135,13 +153,13 @@ const isVisible = computed(() => {
     return term.split(/\s+/).some(part => haystack.includes(part));
 });
 
-const selectedShortcutAppId = computed(() => {
+const selectedShortcutEntry = computed(() => {
     const current = steamShortcutAppId.value.trim();
     if (current.length === 0) {
-        return '';
+        return undefined;
     }
     const parsedCurrent = parseSteamShortcutId(current);
-    const matched = shortcuts.value.find(entry => {
+    return shortcuts.value.find(entry => {
         const entryGameId = entry.gameId ?? entry.appId;
         if (entryGameId === current || entry.gameId === current) {
             return true;
@@ -153,6 +171,10 @@ const selectedShortcutAppId = computed(() => {
             && parsedCurrent.rawAppId !== null
             && entry.appId === parsedCurrent.rawAppId;
     });
+});
+
+const selectedShortcutAppId = computed(() => {
+    const matched = selectedShortcutEntry.value;
     return matched ? (matched.gameId ?? matched.appId) : '';
 });
 
@@ -409,10 +431,126 @@ async function loadShortcuts() {
     }
 }
 
+async function refreshLaunchOptionsPreview() {
+    if (mode.value !== 'third-party-steam' || !settings.value) {
+        launchOptionsPreview.value = '';
+        launchOptionsPreviewError.value = '';
+        launchOptionsApplyMessage.value = '';
+        return;
+    }
+    const parsed = shortcutParsed.value;
+    if (parsed.kind === 'empty' || parsed.gameId === null) {
+        launchOptionsPreview.value = '';
+        launchOptionsPreviewError.value = parsed.kind === 'invalid'
+            ? t('shortcutInvalid', { value: steamShortcutAppId.value })
+            : '';
+        return;
+    }
+
+    launchOptionsPreviewLoading.value = true;
+    launchOptionsPreviewError.value = '';
+    try {
+        const activeProfile = store.getters['profile/activeProfile'] as Profile;
+        const result = await buildThirdPartyLaunchOptionsPreview(
+            activeGame.value,
+            activeProfile,
+            settings.value,
+            profileName.value,
+            launchOptionsMode.value,
+            selectedShortcutEntry.value?.launchOptions ?? '',
+        );
+        if (result instanceof R2Error) {
+            launchOptionsPreview.value = '';
+            launchOptionsPreviewError.value = result.message;
+        } else {
+            launchOptionsPreview.value = result.launchOptions;
+        }
+    } catch (e) {
+        launchOptionsPreview.value = '';
+        launchOptionsPreviewError.value = t('launchOptionsPreviewFailed', {
+            reason: e instanceof Error ? e.message : String(e),
+        });
+    } finally {
+        launchOptionsPreviewLoading.value = false;
+    }
+}
+
+function copyLaunchOptions() {
+    if (!launchOptionsPreview.value) {
+        return;
+    }
+    InteractionProvider.instance.copyToClipboard(launchOptionsPreview.value);
+    launchOptionsCopied.value = true;
+    if (copiedTimer !== null) {
+        clearTimeout(copiedTimer);
+    }
+    copiedTimer = setTimeout(() => {
+        launchOptionsCopied.value = false;
+        copiedTimer = null;
+    }, 2500);
+}
+
+async function applyLaunchOptionsToShortcut() {
+    if (!settings.value) {
+        return;
+    }
+    const entry = selectedShortcutEntry.value;
+    const parsed = shortcutParsed.value;
+    if (!entry || parsed.gameId === null) {
+        launchOptionsApplyWarning.value = true;
+        launchOptionsApplyMessage.value = t('launchOptionsApplyNoShortcut');
+        return;
+    }
+
+    launchOptionsApplying.value = true;
+    launchOptionsApplyMessage.value = '';
+    try {
+        const steamDirectory = settings.value.getContext().global.steamDirectory ?? null;
+        const result = await window.custom.steam.applyLaunchOptions({
+            steamDirectory,
+            selector: {
+                shortcutId: entry.shortcutId,
+                gameId: parsed.gameId,
+                appId: entry.appId,
+            },
+            launchOptions: launchOptionsPreview.value,
+        });
+        if (result?.ok) {
+            launchOptionsApplyWarning.value = false;
+            launchOptionsApplyMessage.value = t('launchOptionsApplied', {
+                backup: result.backupPath ?? 'shortcuts.vdf.bak',
+            });
+            await loadShortcuts();
+            await refreshLaunchOptionsPreview();
+        } else if (result?.steamRunning) {
+            launchOptionsApplyWarning.value = true;
+            launchOptionsApplyMessage.value = t('launchOptionsApplySteamRunning');
+        } else {
+            launchOptionsApplyWarning.value = true;
+            launchOptionsApplyMessage.value = t('launchOptionsApplyFailed', {
+                reason: result?.reason ?? 'unknown error',
+            });
+        }
+    } catch (e) {
+        launchOptionsApplyWarning.value = true;
+        launchOptionsApplyMessage.value = t('launchOptionsApplyFailed', {
+            reason: e instanceof Error ? e.message : String(e),
+        });
+    } finally {
+        launchOptionsApplying.value = false;
+    }
+}
+
 onMounted(async () => {
     await loadSettings();
     if (isLinux.value) {
         await detectRunners();
+    }
+});
+onUnmounted(() => {
+    if (copiedTimer !== null) {
+        clearTimeout(copiedTimer);
+        copiedTimer = null;
     }
 });
 watch(
@@ -427,6 +565,25 @@ watch(mode, (value) => {
         }
     }
 });
+watch(
+    [
+        mode,
+        launchOptionsMode,
+        () => steamShortcutAppId.value,
+        () => selectedShortcutEntry.value?.launchOptions ?? '',
+        () => settings.value,
+        profileName,
+        customSettingsRevision,
+        () => gameDirectory.value,
+        () => executablePath.value,
+        () => wrapperCommand.value,
+        () => shortcuts.value.length,
+    ],
+    () => {
+        void refreshLaunchOptionsPreview();
+    },
+    { immediate: true },
+);
 </script>
 
 <template>
@@ -561,6 +718,55 @@ watch(mode, (value) => {
                 <p v-if="shortcutValidationMessage" class="setting-hint custom-warning">{{ shortcutValidationMessage }}</p>
                 <p v-else-if="shortcutGameIdPreview" class="setting-hint">{{ shortcutGameIdPreview }}</p>
                 <p class="setting-hint">{{ t('thirdPartyArgsHint') }}</p>
+
+                <div class="launch-options-block">
+                    <div class="setting-row">
+                        <label class="setting-label">{{ t('thirdPartyLaunchOptionsMode') }}</label>
+                        <select class="select" v-model="launchOptionsMode">
+                            <option value="modded">{{ t('thirdPartyLaunchOptionsModded') }}</option>
+                            <option value="vanilla">{{ t('thirdPartyLaunchOptionsVanilla') }}</option>
+                        </select>
+                    </div>
+                    <p class="setting-hint">{{ t('thirdPartyLaunchOptionsHint') }}</p>
+
+                    <p class="setting-label">{{ t('thirdPartyLaunchOptionsPreview') }}</p>
+                    <p v-if="launchOptionsPreviewLoading" class="setting-hint">{{ t('thirdPartyLaunchOptionsLoading') }}</p>
+                    <textarea
+                        class="textarea launch-options-block__preview"
+                        readonly
+                        rows="3"
+                        :value="launchOptionsPreview"
+                        :placeholder="t('thirdPartyLaunchOptionsPreview')"
+                    ></textarea>
+                    <p v-if="launchOptionsPreviewError" class="setting-hint custom-warning">{{ launchOptionsPreviewError }}</p>
+                    <p
+                        v-if="!selectedShortcutEntry && !shortcutValidationMessage"
+                        class="setting-hint"
+                    >{{ t('launchOptionsApplyNoShortcut') }}</p>
+
+                    <div class="setting-row">
+                        <button
+                            type="button"
+                            class="button"
+                            :disabled="!launchOptionsPreview || launchOptionsPreviewLoading"
+                            @click="copyLaunchOptions"
+                        >
+                            {{ launchOptionsCopied ? t('copiedToClipboard') : t('copySteamLaunchOptions') }}
+                        </button>
+                        <button
+                            type="button"
+                            class="button"
+                            :disabled="launchOptionsApplying || !selectedShortcutEntry || launchOptionsPreviewLoading"
+                            @click="applyLaunchOptionsToShortcut"
+                        >
+                            {{ launchOptionsApplying ? t('applyingLaunchOptions') : t('applyLaunchOptionsToShortcut') }}
+                        </button>
+                    </div>
+                    <p
+                        v-if="launchOptionsApplyMessage"
+                        :class="['setting-hint', { 'custom-warning': launchOptionsApplyWarning }]"
+                    >{{ launchOptionsApplyMessage }}</p>
+                </div>
             </template>
         </div>
     </SettingsViewWrapper>
@@ -573,5 +779,25 @@ watch(mode, (value) => {
 
 .custom-warning {
     color: var(--ecosystem-update-error-text, #a3162f);
+}
+
+.launch-options-block {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 0.75rem;
+    border: 1px solid var(--border, #e1e1e1);
+    border-radius: 4px;
+    margin-top: 0.25rem;
+}
+
+.launch-options-block__preview {
+    width: 100%;
+    min-height: 4.5rem;
+    font-family: monospace;
+    font-size: 0.82rem;
+    resize: vertical;
+    word-break: break-all;
+    white-space: pre-wrap;
 }
 </style>

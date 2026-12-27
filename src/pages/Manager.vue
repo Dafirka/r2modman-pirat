@@ -16,6 +16,7 @@
         <ConcerningPackageReviewModal/>
         <LaunchTypeModal v-if="canRenderLaunchTypeModal()" />
         <LinuxRunnerModal />
+        <SteamLaunchOptionsModal />
 
         <div class="router-view">
             <router-view name="subview" />
@@ -45,6 +46,7 @@ import ManagerActivityBar from '../components/navigation/ManagerActivityBar.vue'
 import ConcerningPackageReviewModal from '@r2/components/modals/ConcerningPackageReviewModal.vue';
 import { useModFiltersComposable } from '@r2/components/composables/ModFiltersComposable';
 import LinuxRunnerModal from '../custom/components/LinuxRunnerModal.vue';
+import SteamLaunchOptionsModal from '../custom/components/SteamLaunchOptionsModal.vue';
 
 const store = getStore<State>();
 

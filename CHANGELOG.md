@@ -1,3 +1,10 @@
+### 3.2.22-custom.4
+
+- Fixed mod loading for `Third-party Steam game` on Linux by generating ready-to-use Steam `LaunchOptions` for the selected game/profile: adds `WINEDLLOVERRIDES="winhttp=n,b"` (unless the user already defined their own `WINEDLLOVERRIDES`), safely quotes Doorstop/loader arguments with spaces and parentheses, preserves existing user flags, and never duplicates `%command%`.
+- Added modded/vanilla LaunchOptions presets, a copy button, and safe `shortcuts.vdf` writing with `shortcuts.vdf.bak` backup and atomic replace in Launch settings.
+- Refuses to overwrite `shortcuts.vdf` while Steam is running and shows a clear warning to close Steam or paste the copied LaunchOptions manually.
+- Third-party launches now audit the matching shortcut's LaunchOptions and show a warning dialog (copy LaunchOptions / open launch settings / launch anyway / cancel) when `WINEDLLOVERRIDES` or mod loader arguments are missing; the unreliable `//args` URL suffix is no longer used.
+
 ### 3.2.22-custom.3
 
 - Fixed Third-party Steam game launch on Linux: `shortcuts.vdf` 32-bit signed/unsigned AppIDs are converted to Steam's 64-bit GameID `((BigInt(unsignedAppId) << 32n) | 0x02000000n)` before building `steam://rungameid/<id>`.

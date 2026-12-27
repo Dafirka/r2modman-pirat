@@ -122,3 +122,11 @@ export function formatSteamLaunchFailures(url: string, failures: SteamLaunchAtte
         .map(failure => `${failure.strategy}: ${failure.reason}`)
         .join('; ');
 }
+
+export function isSteamProcessName(processName: string): boolean {
+    const normalized = processName.trim().toLowerCase();
+    return normalized === 'steam'
+        || normalized === 'steam.sh'
+        || normalized === 'steam.exe'
+        || normalized.startsWith('steamwebhelper');
+}

@@ -19,13 +19,13 @@ import {
 import { EffectiveCustomLaunchSettings } from '../settings/CustomLaunchSettings';
 import { CustomInstructionParser } from './CustomInstructionParser';
 import {
-    classifyRunnerExecutable,
     deriveProtonSteamRoot,
     getStandardSteamRoots,
     isWindowsExecutablePath,
     LinuxRunnerInfo,
     LinuxRunnerType,
 } from './LinuxRunners';
+import { isWindowsRuntimeForCustomLaunch } from './CustomRuntimeDetection';
 import {
     buildProtonPrefixPath,
     buildRunnerInvocation,
@@ -39,6 +39,9 @@ import {
     buildSteamRunUrl,
     parseSteamShortcutId,
 } from '../steam/steamIds';
+import { auditSteamLaunchOptions, findShortcutEntry } from '../steam/steamLaunchOptions';
+import { buildThirdPartyLaunchOptionsPreview } from '../steam/thirdPartyLaunchOptions';
+import { promptForSteamLaunchOptions } from '../steam/SteamLaunchOptionsPrompt';
 
 export { buildSteamRunUrl } from '../steam/steamIds';
 
@@ -145,63 +148,23 @@ async function resolveGameExecutable(
     return candidate;
 }
 
-async function isProtonLikeForCustomLaunch(
-    game: Game,
-    settings: ManagerSettings,
-    effective: EffectiveCustomLaunchSettings,
-): Promise<boolean> {
-    if (appWindow.getPlatform().toLowerCase() !== 'linux') {
-        return false;
-    }
-    const wrapperLower = effective.wrapperCommand.toLowerCase();
-    const wrapperType = effective.wrapperCommand.trim().length > 0
-        ? classifyRunnerExecutable(effective.wrapperCommand.trim().split(/\s+/)[0]!)
-        : 'custom';
-    if (wrapperType === 'wine' || wrapperType === 'umu-run' || wrapperType === 'proton') {
-        return true;
-    }
-    if (wrapperLower.includes('wine') || wrapperLower.includes('proton') || wrapperLower.includes('umu-run')) {
-        return true;
-    }
-    if (effective.executablePath.toLowerCase().endsWith('.exe')) {
-        return true;
-    }
-    const directory = await resolveConfiguredGameDirectory(settings, effective);
-    if (directory.length > 0 && await FsProvider.instance.exists(directory)) {
-        try {
-            const entries = await FsProvider.instance.readdir(directory);
-            if (entries.some(entry => entry.toLowerCase().endsWith('.exe'))) {
-                return true;
-            }
-        } catch {
-            // Ignore read errors and fall back to explicit launch type below.
-        }
-    }
-    const explicitLaunchType = settings.getLaunchType();
-    if (explicitLaunchType === LaunchType.PROTON) {
-        return true;
-    }
-    if (explicitLaunchType === LaunchType.NATIVE) {
-        return false;
-    }
-    return false;
-}
-
 function quoteForLog(value: string): string {
     return /\s/.test(value) ? `"${value.replace(/"/g, '\\"')}"` : value;
+}
+
+async function navigateToLaunchSettings(): Promise<void> {
+    try {
+        const routerModule = await import('../../router');
+        await routerModule.default.push({ name: 'manager.settings' });
+    } catch {
+        // Navigation is best-effort.
+    }
 }
 
 function setOpenLaunchSettingsAction(error: R2Error, locale: string): void {
     error.setAction({
         label: customT(locale, 'openLaunchSettingsAction'),
-        function: async () => {
-            try {
-                const routerModule = await import('../../router');
-                await routerModule.default.push({ name: 'manager.settings' });
-            } catch {
-                // Navigation is best-effort; the error message remains visible.
-            }
-        },
+        function: navigateToLaunchSettings,
     });
 }
 
@@ -403,7 +366,7 @@ async function launchDirect(
         }
     }
 
-    const isProton = await isProtonLikeForCustomLaunch(game, settings, launchEffective);
+    const isProton = await isWindowsRuntimeForCustomLaunch(game, settings, launchEffective);
     const instructions = await GameInstructions.getInstructionsForGame(game, profile);
     const rawArguments = modded
         ? instructions.moddedParameterList
@@ -480,10 +443,12 @@ async function launchDirect(
 }
 
 async function launchThirdPartySteam(
+    game: Game,
+    profile: Profile,
     settings: ManagerSettings,
     effective: EffectiveCustomLaunchSettings,
     modded: boolean,
-): Promise<R2Error | void> {
+): Promise<R2Error | 'cancelled' | void> {
     const locale = getLocale(settings);
     const parsed = parseSteamShortcutId(effective.steamShortcutAppId);
     if (parsed.gameId === null) {
@@ -500,14 +465,93 @@ async function launchThirdPartySteam(
         return new R2Error(customT(locale, 'shortcutInvalid', { value: effective.steamShortcutAppId }), message, null);
     }
 
+    const steamDirectory = settings.getContext().global.steamDirectory ?? null;
+    let shortcutEntry: {
+        shortcutId: string;
+        appId: string;
+        gameId?: string;
+        name: string;
+        launchOptions: string;
+    } | undefined;
+    try {
+        const shortcutsResult = await window.custom.steam.listShortcuts(steamDirectory);
+        if (shortcutsResult?.ok && Array.isArray(shortcutsResult.shortcuts)) {
+            shortcutEntry = findShortcutEntry(shortcutsResult.shortcuts, {
+                gameId: parsed.gameId,
+                appId: parsed.rawAppId ?? parsed.gameId,
+            });
+        }
+    } catch (error) {
+        LoggerProvider.instance.Log(
+            LogSeverity.INFO,
+            `Could not read shortcuts.vdf to verify LaunchOptions for ${parsed.gameId}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+    }
+
+    if (shortcutEntry) {
+        const preview = await buildThirdPartyLaunchOptionsPreview(
+            game,
+            profile,
+            settings,
+            profile.getProfileName(),
+            modded ? 'modded' : 'vanilla',
+            shortcutEntry.launchOptions ?? '',
+        );
+        if (preview instanceof R2Error) {
+            LoggerProvider.instance.Log(LogSeverity.ERROR, `Failed to build Steam Launch Options for ${shortcutEntry.name}: ${preview.message}`);
+            return preview;
+        }
+
+        if (modded) {
+            const audit = auditSteamLaunchOptions(
+                shortcutEntry.launchOptions ?? '',
+                preview.modLoaderArgs,
+                preview.includeWineDllOverride,
+            );
+            if (!audit.ok) {
+                const missingParts: string[] = [];
+                if (audit.missingWineDllOverride) {
+                    missingParts.push('WINEDLLOVERRIDES=winhttp=n,b');
+                }
+                if (audit.missingLoaderArgs.length > 0) {
+                    missingParts.push(`mod loader args: ${audit.missingLoaderArgs.join(' ')}`);
+                }
+                LoggerProvider.instance.Log(
+                    LogSeverity.INFO,
+                    `Third-party Steam shortcut "${shortcutEntry.name}" LaunchOptions are missing: ${missingParts.join('; ')}. `
+                    + `Expected LaunchOptions: ${preview.launchOptions}`,
+                );
+
+                const choice = await promptForSteamLaunchOptions({
+                    gameName: game.displayName,
+                    shortcutName: shortcutEntry.name,
+                    expectedOptions: preview.launchOptions,
+                    missingWineDllOverride: audit.missingWineDllOverride,
+                    missingLoaderArgs: audit.missingLoaderArgs,
+                    locale,
+                });
+                if (choice === 'cancel') {
+                    return 'cancelled';
+                }
+                if (choice === 'open-settings') {
+                    await navigateToLaunchSettings();
+                    return 'cancelled';
+                }
+            }
+        }
+    } else {
+        LoggerProvider.instance.Log(
+            LogSeverity.INFO,
+            `Third-party Steam shortcut for GameID ${parsed.gameId} was not found in shortcuts.vdf; LaunchOptions could not be verified.`,
+        );
+    }
+
     LoggerProvider.instance.Log(
         LogSeverity.INFO,
         `${customT(locale, 'thirdPartyLaunchStarted', { appId: parsed.gameId })} (${url}; `
         + `rawAppId=${parsed.rawAppId ?? 'n/a'}, resolvedGameId=${parsed.gameId})`,
     );
-    if (modded) {
-        LoggerProvider.instance.Log(LogSeverity.INFO, customT(locale, 'thirdPartyArgsHint'));
-    }
+    LoggerProvider.instance.Log(LogSeverity.INFO, customT(locale, 'thirdPartyLaunchUsesLaunchOptions'));
 
     const result = await window.custom.launch.openSteamUrl(url);
     if (!result || !result.ok) {
@@ -547,8 +591,11 @@ export async function tryCustomLaunch(
     }
 
     if (effective.mode === 'third-party-steam') {
-        const error = await launchThirdPartySteam(settings, effective, mode === 'modded');
-        return error ? { handled: true, error } : { handled: true };
+        const result = await launchThirdPartySteam(game, profile, settings, effective, mode === 'modded');
+        if (result === 'cancelled') {
+            return { handled: true };
+        }
+        return result ? { handled: true, error: result } : { handled: true };
     }
 
     const error = await launchDirect(game, profile, mode === 'modded', settings, effective);
@@ -620,7 +667,7 @@ export async function getCustomDeterminedLaunchType(
     if (appWindow.getPlatform().toLowerCase() !== 'linux') {
         return LaunchType.NATIVE;
     }
-    return (await isProtonLikeForCustomLaunch(game, settings, effective))
+    return (await isWindowsRuntimeForCustomLaunch(game, settings, effective))
         ? LaunchType.PROTON
         : LaunchType.NATIVE;
 }

@@ -77,6 +77,21 @@ declare global {
                     steamDirectory?: string;
                     reason?: string;
                 }>;
+                applyLaunchOptions: (request: {
+                    steamDirectory?: string | null;
+                    selector: {
+                        shortcutId?: string;
+                        gameId?: string;
+                        appId?: string;
+                    };
+                    launchOptions: string;
+                }) => Promise<{
+                    ok: boolean;
+                    sourcePath?: string;
+                    backupPath?: string;
+                    steamRunning?: boolean;
+                    reason?: string;
+                }>;
             };
             runners: {
                 detect: (options?: { steamDirectory?: string | null }) => Promise<{
