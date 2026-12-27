@@ -122,12 +122,13 @@ jobs:
       - name: Publish release assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
           mkdir -p release-files
           find release-assets -type f \( \
-            -name '*.exe' -o \
+            -name 'r2modman-pirat-Setup-*.exe' -o \
             -name '*.AppImage' -o \
             -name '*.deb' -o \
             -name '*.blockmap' -o \
