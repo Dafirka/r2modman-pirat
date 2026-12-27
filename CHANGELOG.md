@@ -1,3 +1,10 @@
+### 3.2.22-custom.3
+
+- Fixed Third-party Steam game launch on Linux: `shortcuts.vdf` 32-bit signed/unsigned AppIDs are converted to Steam's 64-bit GameID `((BigInt(unsignedAppId) << 32n) | 0x02000000n)` before building `steam://rungameid/<id>`.
+- Added a reliable Linux Steam launch chain: native `steam` executable from PATH/standard paths or Flatpak `com.valvesoftware.Steam`, then `xdg-open` when a `steam://` handler is registered, then `shell.openExternal` fallback. AppImage wrapper variables (`LD_LIBRARY_PATH`, `APPDIR`, `APPIMAGE`, `LD_PRELOAD`, etc.) are cleaned before spawning external processes.
+- Added detailed diagnostics and localized UI errors with an action to open launch settings; nonzero exit codes and missing handlers are no longer silently ignored.
+- Added UI validation/preview of resolved 64-bit GameIDs and a Launch Options hint for mod loader arguments on Linux.
+
 ### 3.2.22-custom.2
 
 - Fixed Direct launch (no Steam) for Windows `.exe` games on Linux: no more raw `EACCES`; the manager now detects Wine, umu-run and Proton/GE-Proton runners and offers a runner picker.

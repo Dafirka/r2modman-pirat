@@ -22,11 +22,12 @@ import {
     saveGlobalCustomSettings,
     saveProfileCustomSettings,
 } from '../settings/CustomSettingsService';
-import { parseShortcutAppId } from '../launch/CustomLaunch';
+import { parseSteamShortcutId } from '../steam/steamIds';
 
 interface SteamShortcutEntry {
     shortcutId: string;
     appId: string;
+    gameId?: string;
     name: string;
     exe: string;
     startDir: string;
@@ -115,6 +116,10 @@ const isVisible = computed(() => {
         'No Steam',
         'shortcuts.vdf',
         'steam://rungameid',
+        'GameID',
+        'AppID',
+        t('shortcutGameIdPreview'),
+        t('thirdPartyArgsHint'),
         'BepInEx',
         'MelonLoader',
         'wine',
@@ -131,7 +136,24 @@ const isVisible = computed(() => {
 });
 
 const selectedShortcutAppId = computed(() => {
-    return shortcuts.value.find(entry => entry.appId === steamShortcutAppId.value.trim())?.appId ?? '';
+    const current = steamShortcutAppId.value.trim();
+    if (current.length === 0) {
+        return '';
+    }
+    const parsedCurrent = parseSteamShortcutId(current);
+    const matched = shortcuts.value.find(entry => {
+        const entryGameId = entry.gameId ?? entry.appId;
+        if (entryGameId === current || entry.gameId === current) {
+            return true;
+        }
+        if (parsedCurrent.gameId !== null && entryGameId === parsedCurrent.gameId) {
+            return true;
+        }
+        return parsedCurrent.kind === 'raw-shortcut-appid'
+            && parsedCurrent.rawAppId !== null
+            && entry.appId === parsedCurrent.rawAppId;
+    });
+    return matched ? (matched.gameId ?? matched.appId) : '';
 });
 
 const directValidationMessage = computed(() => {
@@ -157,18 +179,31 @@ const windowsExeRunnerWarning = computed(() => {
     return t('windowsExeRunnerRequiredSolution');
 });
 
+const shortcutParsed = computed(() => parseSteamShortcutId(steamShortcutAppId.value));
+
 const shortcutValidationMessage = computed(() => {
     if (mode.value !== 'third-party-steam') {
         return '';
     }
-    const parsed = parseShortcutAppId(steamShortcutAppId.value);
-    if (parsed.empty) {
+    const parsed = shortcutParsed.value;
+    if (parsed.kind === 'empty') {
         return t('shortcutMissing');
     }
-    if (parsed.appId === null) {
+    if (parsed.kind === 'invalid' || parsed.gameId === null) {
         return t('shortcutInvalid', { value: steamShortcutAppId.value });
     }
     return '';
+});
+
+const shortcutGameIdPreview = computed(() => {
+    if (mode.value !== 'third-party-steam') {
+        return '';
+    }
+    const parsed = shortcutParsed.value;
+    if (parsed.kind !== 'raw-shortcut-appid' || parsed.gameId === null) {
+        return '';
+    }
+    return t('shortcutGameIdPreview', { gameId: parsed.gameId });
 });
 
 async function loadSettings() {
@@ -497,8 +532,12 @@ watch(mode, (value) => {
                     <label class="setting-label">{{ t('shortcutLabel') }}</label>
                     <select class="select setting-input" :value="selectedShortcutAppId" @change="onShortcutSelected">
                         <option value="">{{ t('shortcutPlaceholder') }}</option>
-                        <option v-for="entry in shortcuts" :key="`${entry.shortcutId}-${entry.appId}`" :value="entry.appId">
-                            {{ entry.name }} ({{ entry.appId }})
+                        <option
+                            v-for="entry in shortcuts"
+                            :key="`${entry.shortcutId}-${entry.appId}`"
+                            :value="entry.gameId ?? entry.appId"
+                        >
+                            {{ entry.name }} (AppID {{ entry.appId }})
                         </option>
                     </select>
                     <button type="button" class="button" :disabled="shortcutsLoading" @click="loadShortcuts">
@@ -520,6 +559,8 @@ watch(mode, (value) => {
                     />
                 </div>
                 <p v-if="shortcutValidationMessage" class="setting-hint custom-warning">{{ shortcutValidationMessage }}</p>
+                <p v-else-if="shortcutGameIdPreview" class="setting-hint">{{ shortcutGameIdPreview }}</p>
+                <p class="setting-hint">{{ t('thirdPartyArgsHint') }}</p>
             </template>
         </div>
     </SettingsViewWrapper>

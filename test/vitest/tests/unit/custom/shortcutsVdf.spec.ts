@@ -35,6 +35,7 @@ describe('shortcuts.vdf binary parser', () => {
         expect(shortcuts[0]!.exe).toBe('C:\\Games\\My Game\\game.exe');
         expect(shortcuts[0]!.startDir).toBe('C:\\Games\\My Game');
         expect(shortcuts[0]!.appId).toBe('4171510507');
+        expect(shortcuts[0]!.gameId).toBe('17916501202518933504');
         expect(shortcuts[0]!.hidden).toBe(false);
     });
 

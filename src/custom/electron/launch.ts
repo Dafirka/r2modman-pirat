@@ -1,6 +1,7 @@
-import { app, BrowserWindow, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, ipcMain } from 'electron';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { launchSteamViaUrl } from './steamLauncher';
 
 export interface SpawnLaunchRequest {
     command: string;
@@ -80,15 +81,7 @@ export function hookCustomLaunchIpc(window: BrowserWindow): void {
     });
 
     ipcMain.handle('custom:launch:openSteamUrl', async (_event, url: string) => {
-        if (typeof url !== 'string' || !/^steam:\/\/(rungameid|run)\//i.test(url)) {
-            return { ok: false, error: 'Invalid Steam URL' };
-        }
-        try {
-            await shell.openExternal(url);
-            return { ok: true };
-        } catch (error: any) {
-            return { ok: false, error: typeof error?.message === 'string' ? error.message : String(error) };
-        }
+        return await launchSteamViaUrl(url);
     });
 
     ipcMain.handle('custom:app:getVersion', async () => {

@@ -53,7 +53,12 @@ declare global {
             };
             launch: {
                 spawn: (request: CustomSpawnLaunchRequest) => Promise<{ ok: boolean; pid?: number; error?: string }>;
-                openSteamUrl: (url: string) => Promise<{ ok: boolean; error?: string }>;
+                openSteamUrl: (url: string) => Promise<{
+                    ok: boolean;
+                    strategy?: string;
+                    error?: string;
+                    attempts?: string[];
+                }>;
             };
             steam: {
                 listShortcuts: (steamDirectory?: string | null) => Promise<{
@@ -61,6 +66,7 @@ declare global {
                     shortcuts: Array<{
                         shortcutId: string;
                         appId: string;
+                        gameId: string;
                         name: string;
                         exe: string;
                         startDir: string;

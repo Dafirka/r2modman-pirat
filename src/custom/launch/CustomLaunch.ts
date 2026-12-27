@@ -35,6 +35,12 @@ import {
     resolveWrapperTokens,
 } from './LinuxRunnerCommand';
 import { promptForLinuxRunner } from './LinuxRunnerPrompt';
+import {
+    buildSteamRunUrl,
+    parseSteamShortcutId,
+} from '../steam/steamIds';
+
+export { buildSteamRunUrl } from '../steam/steamIds';
 
 export interface CustomLaunchOutcome {
     handled: boolean;
@@ -68,22 +74,11 @@ function getLocale(settings: ManagerSettings): string {
 }
 
 export function parseShortcutAppId(value: string): { appId: string | null; empty: boolean } {
-    const trimmed = (value ?? '').trim();
-    if (trimmed.length === 0) {
-        return { appId: null, empty: true };
-    }
-    const urlMatch = trimmed.match(/^steam:\/\/(?:rungameid|run)\/(\d+)\/?$/i);
-    if (urlMatch) {
-        return { appId: urlMatch[1]!, empty: false };
-    }
-    if (/^\d+$/.test(trimmed)) {
-        return { appId: trimmed, empty: false };
-    }
-    return { appId: null, empty: false };
-}
-
-export function buildSteamRunUrl(appId: string): string {
-    return `steam://rungameid/${appId}`;
+    const parsed = parseSteamShortcutId(value);
+    return {
+        appId: parsed.gameId,
+        empty: parsed.kind === 'empty',
+    };
 }
 
 async function resolveConfiguredGameDirectory(
@@ -487,22 +482,53 @@ async function launchDirect(
 async function launchThirdPartySteam(
     settings: ManagerSettings,
     effective: EffectiveCustomLaunchSettings,
+    modded: boolean,
 ): Promise<R2Error | void> {
     const locale = getLocale(settings);
-    const parsed = parseShortcutAppId(effective.steamShortcutAppId);
-    if (parsed.appId === null) {
-        const message = parsed.empty
+    const parsed = parseSteamShortcutId(effective.steamShortcutAppId);
+    if (parsed.gameId === null) {
+        const message = parsed.kind === 'empty'
             ? customT(locale, 'shortcutMissing')
             : customT(locale, 'shortcutInvalid', { value: effective.steamShortcutAppId });
         return new R2Error(message, message, null);
     }
-    const url = buildSteamRunUrl(parsed.appId);
-    LoggerProvider.instance.Log(LogSeverity.INFO, customT(locale, 'thirdPartyLaunchStarted', { appId: parsed.appId }));
+    let url: string;
+    try {
+        url = buildSteamRunUrl(parsed.gameId);
+    } catch (e) {
+        const message = e instanceof Error ? e.message : String(e);
+        return new R2Error(customT(locale, 'shortcutInvalid', { value: effective.steamShortcutAppId }), message, null);
+    }
+
+    LoggerProvider.instance.Log(
+        LogSeverity.INFO,
+        `${customT(locale, 'thirdPartyLaunchStarted', { appId: parsed.gameId })} (${url}; `
+        + `rawAppId=${parsed.rawAppId ?? 'n/a'}, resolvedGameId=${parsed.gameId})`,
+    );
+    if (modded) {
+        LoggerProvider.instance.Log(LogSeverity.INFO, customT(locale, 'thirdPartyArgsHint'));
+    }
+
     const result = await window.custom.launch.openSteamUrl(url);
     if (!result || !result.ok) {
-        const message = result?.error ?? 'Unknown error';
-        return new R2Error(customT(locale, 'launchFailed', { message }), message, null);
+        const details = result?.error ?? 'Unknown error';
+        LoggerProvider.instance.Log(
+            LogSeverity.ERROR,
+            `Third-party Steam launch failed for ${url}: ${details}`,
+        );
+        const error = new R2Error(
+            customT(locale, 'thirdPartySteamLaunchFailedTitle'),
+            customT(locale, 'thirdPartySteamLaunchFailedMessage', { details }),
+            customT(locale, 'thirdPartySteamLaunchFailedSolution'),
+        );
+        setOpenLaunchSettingsAction(error, locale);
+        return error;
     }
+
+    LoggerProvider.instance.Log(
+        LogSeverity.INFO,
+        customT(locale, 'thirdPartyLaunchSucceeded', { strategy: result.strategy ?? 'unknown' }),
+    );
 }
 
 /**
@@ -521,7 +547,7 @@ export async function tryCustomLaunch(
     }
 
     if (effective.mode === 'third-party-steam') {
-        const error = await launchThirdPartySteam(settings, effective);
+        const error = await launchThirdPartySteam(settings, effective, mode === 'modded');
         return error ? { handled: true, error } : { handled: true };
     }
 

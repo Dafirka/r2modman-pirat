@@ -1,6 +1,11 @@
+import { shortcutAppIdToGameId, uint32FromShortcutAppId } from './steamIds';
+
 export interface SteamShortcutEntry {
     shortcutId: string;
+    /** Unsigned 32-bit appid stored in shortcuts.vdf. */
     appId: string;
+    /** 64-bit GameID required by steam://rungameid/<id>. */
+    gameId: string;
     name: string;
     exe: string;
     startDir: string;
@@ -189,10 +194,15 @@ export function extractShortcutsFromParsedVdf(parsed: Record<string, any>): Stea
         if (signedAppId === null) {
             continue;
         }
-        const unsignedAppId = (signedAppId >>> 0).toString();
+        const unsignedAppId = uint32FromShortcutAppId(signedAppId);
+        const gameId = shortcutAppIdToGameId(signedAppId);
+        if (unsignedAppId === null || gameId === null) {
+            continue;
+        }
         entries.push({
             shortcutId,
-            appId: unsignedAppId,
+            appId: unsignedAppId.toString(),
+            gameId,
             name,
             exe: stripOuterQuotes(asString(entry.Exe ?? entry.exe)),
             startDir: stripOuterQuotes(asString(entry.StartDir ?? entry.startdir)),
