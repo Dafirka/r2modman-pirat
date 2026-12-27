@@ -1,3 +1,10 @@
+### 3.2.22-custom.2
+
+- Fixed Direct launch (no Steam) for Windows `.exe` games on Linux: no more raw `EACCES`; the manager now detects Wine, umu-run and Proton/GE-Proton runners and offers a runner picker.
+- Added runner detection in Launch settings (including Flatpak Steam paths and `compatibilitytools.d`) with manual wrapper executable/script selection.
+- Added safe argument passing for paths containing spaces, parentheses and special characters without shell concatenation.
+- Wine/umu-run/Proton launches set `WINEDLLOVERRIDES="winhttp=n,b"` unless already overridden; Proton launches use per-game/profile/runner prefixes plus `STEAM_COMPAT_CLIENT_INSTALL_PATH` and `STEAM_COMPAT_DATA_PATH`.
+
 ### 3.2.22
 
 #### Trending

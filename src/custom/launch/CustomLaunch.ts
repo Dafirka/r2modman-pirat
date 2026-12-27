@@ -8,13 +8,33 @@ import appWindow from '../../providers/node/app/app_window';
 import InteractionProvider from '../../providers/ror2/system/InteractionProvider';
 import LoggerProvider, { LogSeverity } from '../../providers/ror2/logging/LoggerProvider';
 import GameInstructions from '../../r2mm/launching/instructions/GameInstructions';
+import PathResolver from '../../r2mm/manager/PathResolver';
+import os from '../../providers/node/os/os';
 import { LaunchType } from '../../model/real_enums/launch/LaunchType';
-import { PackageLoader } from '../../model/schema/ThunderstoreSchema';
-import { parse as parseShell } from 'shell-quote';
 import { customT } from '../i18n';
-import { getEffectiveCustomSettings } from '../settings/CustomSettingsService';
+import {
+    getEffectiveCustomSettings,
+    saveProfileCustomSettings,
+} from '../settings/CustomSettingsService';
 import { EffectiveCustomLaunchSettings } from '../settings/CustomLaunchSettings';
 import { CustomInstructionParser } from './CustomInstructionParser';
+import {
+    classifyRunnerExecutable,
+    deriveProtonSteamRoot,
+    getStandardSteamRoots,
+    isWindowsExecutablePath,
+    LinuxRunnerInfo,
+    LinuxRunnerType,
+} from './LinuxRunners';
+import {
+    buildProtonPrefixPath,
+    buildRunnerInvocation,
+    getDefaultWineDllOverrides,
+    getRunnerTypeForWrapperTokens,
+    parseShellTokens,
+    resolveWrapperTokens,
+} from './LinuxRunnerCommand';
+import { promptForLinuxRunner } from './LinuxRunnerPrompt';
 
 export interface CustomLaunchOutcome {
     handled: boolean;
@@ -45,19 +65,6 @@ function getLocale(settings: ManagerSettings): string {
     } catch {
         return 'en';
     }
-}
-
-function parseShellTokens(command: string): string[] {
-    const parsed = parseShell(command);
-    const tokens: string[] = [];
-    for (const entry of parsed as any[]) {
-        if (typeof entry === 'string') {
-            tokens.push(entry);
-        } else if (entry && typeof entry === 'object' && typeof entry.pattern === 'string') {
-            tokens.push(entry.pattern);
-        }
-    }
-    return tokens;
 }
 
 export function parseShortcutAppId(value: string): { appId: string | null; empty: boolean } {
@@ -151,16 +158,14 @@ async function isProtonLikeForCustomLaunch(
     if (appWindow.getPlatform().toLowerCase() !== 'linux') {
         return false;
     }
-    const explicitLaunchType = settings.getLaunchType();
-    if (explicitLaunchType === LaunchType.PROTON) {
+    const wrapperLower = effective.wrapperCommand.toLowerCase();
+    const wrapperType = effective.wrapperCommand.trim().length > 0
+        ? classifyRunnerExecutable(effective.wrapperCommand.trim().split(/\s+/)[0]!)
+        : 'custom';
+    if (wrapperType === 'wine' || wrapperType === 'umu-run' || wrapperType === 'proton') {
         return true;
     }
-    if (explicitLaunchType === LaunchType.NATIVE) {
-        return false;
-    }
-
-    const wrapper = effective.wrapperCommand.toLowerCase();
-    if (wrapper.includes('wine') || wrapper.includes('proton')) {
+    if (wrapperLower.includes('wine') || wrapperLower.includes('proton') || wrapperLower.includes('umu-run')) {
         return true;
     }
     if (effective.executablePath.toLowerCase().endsWith('.exe')) {
@@ -170,10 +175,19 @@ async function isProtonLikeForCustomLaunch(
     if (directory.length > 0 && await FsProvider.instance.exists(directory)) {
         try {
             const entries = await FsProvider.instance.readdir(directory);
-            return entries.some(entry => entry.toLowerCase().endsWith('.exe'));
+            if (entries.some(entry => entry.toLowerCase().endsWith('.exe'))) {
+                return true;
+            }
         } catch {
-            return false;
+            // Ignore read errors and fall back to explicit launch type below.
         }
+    }
+    const explicitLaunchType = settings.getLaunchType();
+    if (explicitLaunchType === LaunchType.PROTON) {
+        return true;
+    }
+    if (explicitLaunchType === LaunchType.NATIVE) {
+        return false;
     }
     return false;
 }
@@ -182,29 +196,89 @@ function quoteForLog(value: string): string {
     return /\s/.test(value) ? `"${value.replace(/"/g, '\\"')}"` : value;
 }
 
-function buildLaunchEnvironment(
-    game: Game,
-    effective: EffectiveCustomLaunchSettings,
-    baseEnvironment: Record<string, string>,
-): Record<string, string> {
-    const env: Record<string, string> = { ...baseEnvironment };
-    if (appWindow.getPlatform().toLowerCase() !== 'linux') {
-        return env;
+function setOpenLaunchSettingsAction(error: R2Error, locale: string): void {
+    error.setAction({
+        label: customT(locale, 'openLaunchSettingsAction'),
+        function: async () => {
+            try {
+                const routerModule = await import('../../router');
+                await routerModule.default.push({ name: 'manager.settings' });
+            } catch {
+                // Navigation is best-effort; the error message remains visible.
+            }
+        },
+    });
+}
+
+async function getBaseEnvironment(): Promise<Record<string, string>> {
+    const environment: Record<string, string> = {};
+    try {
+        const environmentVariables = await InteractionProvider.instance.getEnvironmentVariables();
+        for (const [key, value] of Object.entries(environmentVariables)) {
+            if (typeof value === 'string') {
+                environment[key] = value;
+            }
+        }
+    } catch {
+        // Use an empty environment overlay; the main process merges process.env.
     }
-    const wrapper = effective.wrapperCommand.toLowerCase();
-    const isWineOrProtonWrapper = wrapper.includes('wine') || wrapper.includes('proton');
-    if (!isWineOrProtonWrapper) {
-        return env;
+    return environment;
+}
+
+async function detectAvailableRunners(settings: ManagerSettings): Promise<LinuxRunnerInfo[] | R2Error> {
+    const locale = getLocale(settings);
+    try {
+        const steamDirectory = settings.getContext().global.steamDirectory ?? null;
+        const result = await window.custom.runners.detect({ steamDirectory });
+        if (!result || result.ok === false) {
+            const reason = result?.reason ?? 'unknown error';
+            return new R2Error(
+                customT(locale, 'windowsExeRunnerRequiredTitle'),
+                customT(locale, 'runnerDetectionFailed', { reason }),
+                customT(locale, 'windowsExeRunnerRequiredSolution'),
+            );
+        }
+        return Array.isArray(result.runners) ? result.runners : [];
+    } catch (e) {
+        const reason = e instanceof Error ? e.message : String(e);
+        return new R2Error(
+            customT(locale, 'windowsExeRunnerRequiredTitle'),
+            customT(locale, 'runnerDetectionFailed', { reason }),
+            customT(locale, 'windowsExeRunnerRequiredSolution'),
+        );
     }
-    const proxyDll = [PackageLoader.GDWEAVE, PackageLoader.GDPATCH].includes(game.packageLoader)
-        ? 'winmm'
-        : [PackageLoader.BEPINEX, PackageLoader.BEPISLOADER].includes(game.packageLoader)
-            ? 'winhttp'
-            : null;
-    if (proxyDll !== null && !env.WINEDLLOVERRIDES) {
-        env.WINEDLLOVERRIDES = `${proxyDll}=n,b`;
+}
+
+async function resolveProtonSteamRoot(
+    settings: ManagerSettings,
+    runnerHint: LinuxRunnerInfo | null,
+    wrapperExecutable: string,
+): Promise<string | null> {
+    if (runnerHint?.steamRoot && runnerHint.steamRoot.length > 0) {
+        return runnerHint.steamRoot;
     }
-    return env;
+    const derived = deriveProtonSteamRoot(wrapperExecutable);
+    if (derived !== null && await FsProvider.instance.exists(derived)) {
+        return derived;
+    }
+    const configured = settings.getContext().global.steamDirectory;
+    if (typeof configured === 'string' && configured.trim().length > 0 && await FsProvider.instance.exists(configured)) {
+        try {
+            return await FsProvider.instance.realpath(configured);
+        } catch {
+            return configured;
+        }
+    }
+    for (const root of getStandardSteamRoots(os.homedir())) {
+        if (await FsProvider.instance.exists(root)) {
+            try {
+                return await FsProvider.instance.realpath(root);
+            } catch {
+                return root;
+            }
+        }
+    }
+    return derived;
 }
 
 async function launchDirect(
@@ -213,7 +287,7 @@ async function launchDirect(
     modded: boolean,
     settings: ManagerSettings,
     effective: EffectiveCustomLaunchSettings,
-): Promise<R2Error | void> {
+): Promise<R2Error | 'cancelled' | void> {
     const locale = getLocale(settings);
     const gameDirectory = await resolveConfiguredGameDirectory(settings, effective);
     if (gameDirectory.length === 0) {
@@ -233,7 +307,108 @@ async function launchDirect(
     }
     const executablePath = executableResult;
 
-    const isProton = await isProtonLikeForCustomLaunch(game, settings, effective);
+    const platform = appWindow.getPlatform().toLowerCase();
+    const isLinux = platform === 'linux';
+    const isWindowsExe = isWindowsExecutablePath(executablePath);
+    let launchEffective: EffectiveCustomLaunchSettings = { ...effective };
+    let selectedRunner: LinuxRunnerInfo | null = null;
+    let wrapperTokens: string[] = [];
+
+    if (isLinux && isWindowsExe && launchEffective.wrapperCommand.trim().length === 0) {
+        const detectedRunners = await detectAvailableRunners(settings);
+        if (detectedRunners instanceof R2Error) {
+            return detectedRunners;
+        }
+        if (detectedRunners.length === 0) {
+            const error = new R2Error(
+                customT(locale, 'windowsExeRunnerRequiredTitle'),
+                customT(locale, 'windowsExeRunnerRequiredMessage', { executable: executablePath }),
+                customT(locale, 'windowsExeRunnerRequiredSolution'),
+            );
+            setOpenLaunchSettingsAction(error, locale);
+            return error;
+        }
+
+        const selection = await promptForLinuxRunner({
+            runners: detectedRunners,
+            gameName: game.displayName,
+            executablePath,
+            locale,
+        });
+        if (selection === null) {
+            return 'cancelled';
+        }
+        launchEffective = { ...launchEffective, wrapperCommand: selection.wrapperCommand };
+        selectedRunner = selection.runner;
+        if (selection.remember) {
+            await saveProfileCustomSettings(settings, profile.getProfileName(), {
+                wrapperCommand: selection.wrapperCommand,
+            });
+        }
+    }
+
+    if (isLinux && launchEffective.wrapperCommand.trim().length > 0) {
+        const wrapperTokensResult = await resolveWrapperTokens(
+            launchEffective.wrapperCommand.trim(),
+            candidatePath => FsProvider.instance.exists(candidatePath),
+        );
+        if (wrapperTokensResult.length === 0) {
+            return new R2Error(
+                customT(locale, 'wrapperInvalid', { value: launchEffective.wrapperCommand }),
+                customT(locale, 'wrapperInvalid', { value: launchEffective.wrapperCommand }),
+                null,
+            );
+        }
+        const wrapperExecutable = wrapperTokensResult[0]!;
+        if (wrapperExecutable.includes('/') && !(await FsProvider.instance.exists(wrapperExecutable))) {
+            const message = customT(locale, 'wrapperInvalid', { value: launchEffective.wrapperCommand });
+            const error = new R2Error(message, message, customT(locale, 'windowsExeRunnerRequiredSolution'));
+            setOpenLaunchSettingsAction(error, locale);
+            return error;
+        }
+        wrapperTokens = wrapperTokensResult;
+    }
+
+    const runnerType: LinuxRunnerType = selectedRunner?.type ?? getRunnerTypeForWrapperTokens(wrapperTokens);
+    let protonSteamRoot: string | null = null;
+    let protonPrefixPath: string | null = null;
+    if (isLinux && runnerType === 'proton' && wrapperTokens.length > 0) {
+        protonSteamRoot = await resolveProtonSteamRoot(settings, selectedRunner, wrapperTokens[0]!);
+        if (protonSteamRoot === null) {
+            const error = new R2Error(
+                customT(locale, 'windowsExeRunnerRequiredTitle'),
+                customT(locale, 'protonSteamRootMissing'),
+                customT(locale, 'windowsExeRunnerRequiredSolution'),
+            );
+            setOpenLaunchSettingsAction(error, locale);
+            return error;
+        }
+        const modRoot = PathResolver.MOD_ROOT || PathResolver.ROOT || path.join(
+            os.homedir(),
+            '.local',
+            'share',
+            'r2modmanPlus-local',
+        );
+        protonPrefixPath = buildProtonPrefixPath(
+            modRoot,
+            game.settingsIdentifier,
+            profile.getProfileName(),
+            wrapperTokens[0]!,
+            selectedRunner?.name,
+        );
+        try {
+            await FsProvider.instance.mkdirs(protonPrefixPath);
+        } catch (e) {
+            const reason = e instanceof Error ? e.message : String(e);
+            return new R2Error(
+                customT(locale, 'windowsExeRunnerRequiredTitle'),
+                `${customT(locale, 'protonPrefixMissing')} (${reason})`,
+                null,
+            );
+        }
+    }
+
+    const isProton = await isProtonLikeForCustomLaunch(game, settings, launchEffective);
     const instructions = await GameInstructions.getInstructionsForGame(game, profile);
     const rawArguments = modded
         ? instructions.moddedParameterList
@@ -246,33 +421,49 @@ async function launchDirect(
     const userArguments = parseShellTokens(settings.getContext().gameSpecific.launchParameters ?? '');
     const allGameArguments = [...parsedArguments, ...userArguments];
 
+    const baseEnvironment = await getBaseEnvironment();
     let command = executablePath;
     let spawnArguments = allGameArguments;
-    if (appWindow.getPlatform().toLowerCase() === 'linux' && effective.wrapperCommand.trim().length > 0) {
-        const wrapperTokens = parseShellTokens(effective.wrapperCommand);
-        if (wrapperTokens.length === 0) {
+    let environment = baseEnvironment;
+
+    if (isLinux && wrapperTokens.length > 0) {
+        try {
+            const invocation = buildRunnerInvocation({
+                runnerType,
+                wrapperTokens,
+                executablePath,
+                gameArgs: allGameArguments,
+                baseEnv: baseEnvironment,
+                protonSteamRoot,
+                protonPrefixPath,
+                defaultWineDllOverrides: getDefaultWineDllOverrides(game.packageLoader),
+            });
+            command = invocation.command;
+            spawnArguments = invocation.args;
+            environment = invocation.env;
+        } catch (e) {
+            const reason = e instanceof Error ? e.message : String(e);
+            if (reason === 'PROTON_STEAM_ROOT_MISSING') {
+                return new R2Error(
+                    customT(locale, 'windowsExeRunnerRequiredTitle'),
+                    customT(locale, 'protonSteamRootMissing'),
+                    customT(locale, 'windowsExeRunnerRequiredSolution'),
+                );
+            }
+            if (reason === 'PROTON_PREFIX_MISSING') {
+                return new R2Error(
+                    customT(locale, 'windowsExeRunnerRequiredTitle'),
+                    customT(locale, 'protonPrefixMissing'),
+                    null,
+                );
+            }
             return new R2Error(
-                customT(locale, 'wrapperInvalid', { value: effective.wrapperCommand }),
-                customT(locale, 'wrapperInvalid', { value: effective.wrapperCommand }),
+                customT(locale, 'wrapperInvalid', { value: launchEffective.wrapperCommand }),
+                reason,
                 null,
             );
         }
-        command = wrapperTokens[0]!;
-        spawnArguments = [...wrapperTokens.slice(1), executablePath, ...allGameArguments];
     }
-
-    let baseEnvironment: Record<string, string> = {};
-    try {
-        const environment = await InteractionProvider.instance.getEnvironmentVariables();
-        for (const [key, value] of Object.entries(environment)) {
-            if (typeof value === 'string') {
-                baseEnvironment[key] = value;
-            }
-        }
-    } catch {
-        baseEnvironment = {};
-    }
-    const environment = buildLaunchEnvironment(game, effective, baseEnvironment);
 
     const cwd = path.dirname(executablePath);
     LoggerProvider.instance.Log(
@@ -335,6 +526,9 @@ export async function tryCustomLaunch(
     }
 
     const error = await launchDirect(game, profile, mode === 'modded', settings, effective);
+    if (error === 'cancelled') {
+        return { handled: true };
+    }
     return error ? { handled: true, error } : { handled: true };
 }
 

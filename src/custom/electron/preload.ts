@@ -29,6 +29,10 @@ export const customBridge = {
         listShortcuts: (steamDirectory?: string | null) =>
             ipcRenderer.invoke('custom:steam:listShortcuts', steamDirectory ?? null),
     },
+    runners: {
+        detect: (options?: { steamDirectory?: string | null }) =>
+            ipcRenderer.invoke('custom:runners:detect', options ?? {}),
+    },
     app: {
         getVersion: () => ipcRenderer.invoke('custom:app:getVersion'),
     },

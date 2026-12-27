@@ -41,6 +41,15 @@ interface ShortcutsResult {
     reason?: string;
 }
 
+interface DetectedRunner {
+    id: string;
+    type: 'wine' | 'umu-run' | 'proton' | 'custom';
+    name: string;
+    executablePath: string;
+    steamRoot?: string;
+    isFlatpakSteam?: boolean;
+}
+
 const props = defineProps<{
     searchTerm?: string;
 }>();
@@ -72,6 +81,18 @@ const shortcutsMessage = ref('');
 const shortcutsLoading = ref(false);
 const shortcutsLoadedFor = ref('');
 
+const detectedRunners = ref<DetectedRunner[]>([]);
+const runnersLoading = ref(false);
+const runnersMessage = ref('');
+
+const selectedDetectedRunnerPath = computed(() => {
+    const current = wrapperCommand.value.trim();
+    if (current.length === 0) {
+        return '';
+    }
+    return detectedRunners.value.find(runner => runner.executablePath === current)?.executablePath ?? '';
+});
+
 const isVisible = computed(() => {
     const term = (props.searchTerm ?? '').trim().toLowerCase();
     if (term.length === 0) {
@@ -87,6 +108,9 @@ const isVisible = computed(() => {
         t('gameFolder'),
         t('executablePath'),
         t('wrapperCommand'),
+        t('detectRunners'),
+        t('detectedRunnersLabel'),
+        t('noRunnersDetected'),
         t('shortcutLabel'),
         'No Steam',
         'shortcuts.vdf',
@@ -94,10 +118,13 @@ const isVisible = computed(() => {
         'BepInEx',
         'MelonLoader',
         'wine',
+        'umu-run',
         'proton',
+        'GE-Proton',
         'AppImage',
         gameDirectory.value,
         executablePath.value,
+        wrapperCommand.value,
         steamShortcutAppId.value,
     ].join(' ').toLowerCase();
     return term.split(/\s+/).some(part => haystack.includes(part));
@@ -115,6 +142,19 @@ const directValidationMessage = computed(() => {
         return t('gameDirMissing');
     }
     return '';
+});
+
+const windowsExeRunnerWarning = computed(() => {
+    if (mode.value !== 'direct' || !isLinux.value) {
+        return '';
+    }
+    if (!executablePath.value.trim().toLowerCase().endsWith('.exe')) {
+        return '';
+    }
+    if (wrapperCommand.value.trim().length > 0) {
+        return '';
+    }
+    return t('windowsExeRunnerRequiredSolution');
 });
 
 const shortcutValidationMessage = computed(() => {
@@ -252,6 +292,63 @@ async function clearExecutable() {
     await saveProfileSettings();
 }
 
+async function detectRunners() {
+    if (!isLinux.value) {
+        return;
+    }
+    runnersLoading.value = true;
+    runnersMessage.value = '';
+    try {
+        const steamDirectory = settings.value?.getContext().global.steamDirectory ?? null;
+        const result = await window.custom.runners.detect({ steamDirectory });
+        if (!result || result.ok === false) {
+            detectedRunners.value = [];
+            runnersMessage.value = t('runnerDetectionFailed', { reason: result?.reason ?? 'unknown' });
+        } else {
+            detectedRunners.value = result.runners ?? [];
+            runnersMessage.value = detectedRunners.value.length === 0 ? t('noRunnersDetected') : '';
+        }
+    } catch (e) {
+        detectedRunners.value = [];
+        runnersMessage.value = t('runnerDetectionFailed', {
+            reason: e instanceof Error ? e.message : String(e),
+        });
+    } finally {
+        runnersLoading.value = false;
+    }
+}
+
+async function onDetectedRunnerSelected(event: Event) {
+    const value = (event.target as HTMLSelectElement).value;
+    if (!value) {
+        return;
+    }
+    wrapperCommand.value = value;
+    await saveProfileSettings();
+}
+
+async function browseWrapper() {
+    try {
+        const result = await InteractionProvider.instance.selectFile({
+            title: t('wrapperCommand'),
+            defaultPath: wrapperCommand.value || gameDirectory.value || '',
+            buttonLabel: t('browse'),
+            filters: [{ name: 'All files' }],
+        });
+        if (Array.isArray(result) && result.length === 1 && result[0]) {
+            wrapperCommand.value = await realpathSafe(result[0]);
+            await saveProfileSettings();
+        }
+    } catch (e) {
+        store.commit('error/handleError', R2Error.fromThrownValue(e));
+    }
+}
+
+async function clearWrapper() {
+    wrapperCommand.value = '';
+    await saveProfileSettings();
+}
+
 async function loadShortcuts() {
     if (!settings.value) {
         return;
@@ -277,7 +374,12 @@ async function loadShortcuts() {
     }
 }
 
-onMounted(loadSettings);
+onMounted(async () => {
+    await loadSettings();
+    if (isLinux.value) {
+        await detectRunners();
+    }
+});
 watch(
     [() => activeGame.value?.settingsIdentifier, profileName, customSettingsRevision],
     loadSettings,
@@ -353,14 +455,41 @@ watch(mode, (value) => {
                             class="input setting-input"
                             type="text"
                             v-model="wrapperCommand"
-                            placeholder="wine / proton / /path/to/script.sh"
+                            placeholder="wine / umu-run / Proton / /path/to/script.sh"
                             @change="saveProfileSettings"
                         />
+                        <button type="button" class="button" :disabled="runnersLoading" @click="detectRunners">
+                            {{ t('detectRunners') }}
+                        </button>
+                        <button type="button" class="button" @click="browseWrapper">{{ t('browse') }}</button>
+                        <button v-if="wrapperCommand" type="button" class="button" @click="clearWrapper">{{ t('clear') }}</button>
                     </div>
                     <p class="setting-hint">{{ t('wrapperCommandHint') }}</p>
+
+                    <div class="setting-row">
+                        <label class="setting-label">{{ t('detectedRunnersLabel') }}</label>
+                        <select
+                            class="select setting-input"
+                            :value="selectedDetectedRunnerPath"
+                            :disabled="runnersLoading || detectedRunners.length === 0"
+                            @change="onDetectedRunnerSelected"
+                        >
+                            <option value="">{{ t('detectedRunnerPlaceholder') }}</option>
+                            <option
+                                v-for="runner in detectedRunners"
+                                :key="runner.id"
+                                :value="runner.executablePath"
+                            >
+                                {{ runner.name }} ({{ runner.type }}{{ runner.isFlatpakSteam ? ', Flatpak' : '' }}) — {{ runner.executablePath }}
+                            </option>
+                        </select>
+                    </div>
+                    <p v-if="runnersMessage" class="setting-hint">{{ runnersMessage }}</p>
+                    <p class="setting-hint">{{ t('runnerEnvironmentHint') }}</p>
                 </template>
 
                 <p v-if="directValidationMessage" class="setting-hint custom-warning">{{ directValidationMessage }}</p>
+                <p v-if="windowsExeRunnerWarning" class="setting-hint custom-warning">{{ windowsExeRunnerWarning }}</p>
             </template>
 
             <template v-if="mode === 'third-party-steam'">

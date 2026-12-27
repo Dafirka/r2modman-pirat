@@ -31,6 +31,15 @@ export interface CustomSpawnLaunchRequest {
     env?: Record<string, string>;
 }
 
+export interface CustomLinuxRunnerInfo {
+    id: string;
+    type: 'wine' | 'umu-run' | 'proton' | 'custom';
+    name: string;
+    executablePath: string;
+    steamRoot?: string;
+    isFlatpakSteam?: boolean;
+}
+
 declare global {
     interface Window {
         custom: {
@@ -60,6 +69,13 @@ declare global {
                     }>;
                     sourcePath?: string;
                     steamDirectory?: string;
+                    reason?: string;
+                }>;
+            };
+            runners: {
+                detect: (options?: { steamDirectory?: string | null }) => Promise<{
+                    ok: boolean;
+                    runners: CustomLinuxRunnerInfo[];
                     reason?: string;
                 }>;
             };
