@@ -1,0 +1,130 @@
+name: Build and release fork
+
+on:
+  push:
+    tags:
+      - 'v*-custom.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build (e.g. v3.2.22-custom.1)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build ${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - kind: linux
+            os: ubuntu-latest
+            platform: linux
+          - kind: windows
+            os: windows-latest
+            platform: win
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Setup mise
+        uses: jdx/mise-action@v3
+        with:
+          install: true
+          cache: true
+          log_level: debug
+
+      - name: Install pnpm dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install bsdtar (Linux)
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y libarchive-tools
+
+      - name: Set package version from release tag
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: node scripts/set-fork-version.mjs "${RELEASE_TAG}"
+
+      - name: Build application
+        shell: bash
+        run: pnpm run build-${{ matrix.platform }} --publish=never
+
+      - name: Verify electron-updater metadata and artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.platform }}" = "win" ]; then
+            test -f dist/electron/Packaged/latest.yml || {
+              echo "latest.yml is missing from Windows build output" >&2
+              find dist/electron/Packaged -maxdepth 2 -type f >&2 || true
+              exit 1
+            }
+            test -n "$(find dist/electron/Packaged -maxdepth 1 -iname 'r2modman-pirat-Setup-*.exe' -print -quit)"
+          else
+            test -f dist/electron/Packaged/latest-linux.yml || {
+              echo "latest-linux.yml is missing from Linux build output" >&2
+              find dist/electron/Packaged -maxdepth 2 -type f >&2 || true
+              exit 1
+            }
+            test -n "$(find dist/electron/Packaged -maxdepth 1 -iname 'r2modman-pirat-*.AppImage' -print -quit)"
+          fi
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: r2modman-pirat-${{ matrix.platform }}-${{ github.run_id }}
+          path: dist/electron/Packaged
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          pattern: r2modman-pirat-*-${{ github.run_id }}
+
+      - name: Publish release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-files
+          find release-assets -type f \( \
+            -name '*.exe' -o \
+            -name '*.AppImage' -o \
+            -name '*.deb' -o \
+            -name '*.blockmap' -o \
+            -name 'latest.yml' -o \
+            -name 'latest-linux.yml' \
+          \) -exec cp -f {} release-files/ \;
+          ls -la release-files
+          test -n "$(ls -A release-files)"
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" release-files/* --clobber
+          else
+            gh release create "${RELEASE_TAG}" release-files/* \
+              --title "r2modman-pirat ${RELEASE_TAG}" \
+              --generate-notes \
+              --latest
+          fi

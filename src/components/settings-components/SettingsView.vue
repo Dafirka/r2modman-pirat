@@ -26,6 +26,7 @@ import LaunchArguments from './entries/LaunchArguments.vue';
 import ShowDependencyStrings from './entries/ShowDependencyStrings.vue';
 import ResetGameInstallation from './entries/ResetGameInstallation.vue';
 import ChangeLaunchBehaviour from './entries/ChangeLaunchBehaviour.vue';
+import CustomLaunchSettings from '../../custom/components/CustomLaunchSettings.vue';
 import { useI18n } from 'vue-i18n';
 
 const { t } = useI18n();
@@ -121,6 +122,7 @@ function isVisible(section: Category): boolean {
                     <template v-if="isSteamAndNotWindows">
                         <ChangeLaunchBehaviour :search-term="searchTerm"/>
                     </template>
+                    <CustomLaunchSettings :search-term="searchTerm"/>
                     <CopyLogToClipboard :search-term="searchTerm"/>
                     <CopyTroubleshooting :search-term="searchTerm"/>
                     <ModCache :search-term="searchTerm"/>

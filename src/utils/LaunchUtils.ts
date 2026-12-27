@@ -14,6 +14,13 @@ import PathResolver from "../r2mm/manager/PathResolver";
 import appWindow from '../providers/node/app/app_window';
 import InteractionProvider from "../providers/ror2/system/InteractionProvider";
 import { TypedEventEmitter } from "./TypedEventEmitter";
+import {
+    getCustomDeterminedLaunchType,
+    getCustomGameDirectoryIfConfigured,
+    isCustomNonSteamLaunch,
+    tryCustomLaunch,
+    validateCustomGameDirectory,
+} from '../custom/launch/CustomLaunch';
 
 export enum LaunchMode { VANILLA, MODDED };
 
@@ -22,6 +29,14 @@ export const OnGameLaunch = new TypedEventEmitter<{ game: Game, profile: Profile
 export const launch = async (game: Game, profile: Profile, mode: LaunchMode): Promise<void> => {
     // This event is used for analytics by TMM
     await OnGameLaunch.emit({game, profile, mode});
+
+    const customLaunch = await tryCustomLaunch(game, profile, mode === LaunchMode.MODDED ? 'modded' : 'vanilla');
+    if (customLaunch.handled) {
+        if (customLaunch.error instanceof R2Error) {
+            throw customLaunch.error;
+        }
+        return;
+    }
 
     const error = (mode === LaunchMode.MODDED)
         ? await GameRunnerProvider.instance.startModded(game, profile)
@@ -62,6 +77,14 @@ export const setGameDirIfUnset = async (game: Game): Promise<void> => {
     const currentDir = settings.getContext().gameSpecific.gameDirectory;
 
     if (currentDir === null) {
+        const configuredCustomDir = await getCustomGameDirectoryIfConfigured(game);
+        if (configuredCustomDir !== null) {
+            await settings.setGameDirectory(configuredCustomDir);
+            return;
+        }
+        if (await isCustomNonSteamLaunch(game)) {
+            return;
+        }
         const dir = await GameDirectoryResolverProvider.instance.getDirectory(game);
         if (dir instanceof R2Error) {
             throw dir;
@@ -72,6 +95,14 @@ export const setGameDirIfUnset = async (game: Game): Promise<void> => {
 };
 
 export const throwIfNoGameDir = async (game: Game): Promise<void> => {
+    const customValidation = await validateCustomGameDirectory(game);
+    if (customValidation.handled) {
+        if (customValidation.error instanceof R2Error) {
+            throw customValidation.error;
+        }
+        return;
+    }
+
     const error = new R2Error(
         `Failed to start ${game.displayName}`,
         `The ${game.displayName} folder does not exist`,
@@ -102,6 +133,10 @@ export async function isProtonRequired(activeGame: Game) {
 }
 
 export async function getDeterminedLaunchType(game: Game, launchType: LaunchType): Promise<LaunchType> {
+    const customLaunchType = await getCustomDeterminedLaunchType(game, launchType);
+    if (customLaunchType !== null) {
+        return customLaunchType;
+    }
     if (launchType !== LaunchType.AUTO) {
         return launchType;
     }

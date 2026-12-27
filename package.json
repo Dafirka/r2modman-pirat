@@ -4,6 +4,10 @@
   "description": "A simple and easy to use mod manager for many games using Thunderstore.",
   "productName": "r2modman",
   "author": "ebkr",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Dafirka/r2modman-pirat.git"
+  },
   "private": true,
   "license": "MIT",
   "type": "module",

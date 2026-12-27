@@ -1,0 +1,180 @@
+name: Sync upstream release
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+  actions: write
+
+jobs:
+  sync:
+    name: Sync upstream release into fork
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      UPSTREAM_REPO: ebkr/r2modmanPlus
+      FORK_BRANCH: ${{ github.event.repository.default_branch }}
+    steps:
+      - name: Checkout fork
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Configure git user
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Resolve latest stable upstream release tag
+        id: upstream
+        run: |
+          set -euo pipefail
+          TAG="$(gh api "repos/${UPSTREAM_REPO}/releases/latest" --jq '.tag_name')"
+          if [ -z "${TAG}" ] || [ "${TAG}" = "null" ]; then
+            echo "::error::Could not resolve the latest stable release of ${UPSTREAM_REPO}"
+            exit 1
+          fi
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "Latest upstream stable release tag: ${TAG}"
+
+      - name: Check whether this upstream version was already released
+        id: check
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.upstream.outputs.tag }}"
+          git fetch origin --tags --force
+          EXISTING="$(git tag -l "${TAG}-custom.*" | sort -V | tail -n 1)"
+          if [ -n "${EXISTING}" ]; then
+            echo "Fork release already exists: ${EXISTING}"
+            echo "skip=true" >> "${GITHUB_OUTPUT}"
+            echo "next=${EXISTING}" >> "${GITHUB_OUTPUT}"
+          else
+            echo "skip=false" >> "${GITHUB_OUTPUT}"
+            echo "next=${TAG}-custom.1" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Merge upstream tag into fork branch
+        if: steps.check.outputs.skip == 'false'
+        id: merge
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.upstream.outputs.tag }}"
+          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git" 2>/dev/null || true
+          git fetch upstream --tags --force
+          git checkout "${FORK_BRANCH}"
+          git pull --ff-only origin "${FORK_BRANCH}" || true
+
+          set +e
+          git merge --no-ff --no-edit "${TAG}" > merge.log 2>&1
+          MERGE_STATUS=$?
+          set -e
+          cat merge.log
+
+          if [ "${MERGE_STATUS}" -ne 0 ]; then
+            echo "status=conflict" >> "${GITHUB_OUTPUT}"
+            git diff --name-only --diff-filter=U > conflicts.txt || true
+            git merge --abort || true
+          else
+            echo "status=merged" >> "${GITHUB_OUTPUT}"
+            : > conflicts.txt
+          fi
+
+      - name: Report merge conflict as an issue
+        if: steps.merge.outputs.status == 'conflict'
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.upstream.outputs.tag }}"
+          {
+            echo "Automatic merge of upstream \`${TAG}\` into \`${FORK_BRANCH}\` failed with conflicts."
+            echo
+            echo "No force-push was performed and \`${FORK_BRANCH}\` was not modified."
+            echo
+            echo "### Conflicting files"
+            echo '```'
+            cat conflicts.txt
+            echo '```'
+            echo
+            echo "### Merge log"
+            echo '```'
+            tail -n 200 merge.log
+            echo '```'
+          } > conflict-issue.md
+          gh issue create \
+            --title "Upstream sync conflict: ${TAG}" \
+            --body-file conflict-issue.md
+          exit 1
+
+      - name: Setup mise
+        if: steps.merge.outputs.status == 'merged'
+        uses: jdx/mise-action@v3
+        with:
+          install: true
+          cache: true
+          log_level: debug
+
+      - name: Install pnpm dependencies
+        if: steps.merge.outputs.status == 'merged'
+        run: pnpm install --frozen-lockfile
+
+      - name: Validate merged tree
+        if: steps.merge.outputs.status == 'merged'
+        id: validate
+        run: |
+          set +e
+          {
+            pnpm exec quasar prepare &&
+            pnpm run typecheck &&
+            node test/folder-structure-testing/populator.mjs &&
+            pnpm run test &&
+            pnpm run build-linux-unpacked
+          } > validation.log 2>&1
+          STATUS=$?
+          cat validation.log
+          if [ "${STATUS}" -eq 0 ]; then
+            echo "status=passed" >> "${GITHUB_OUTPUT}"
+          else
+            echo "status=failed" >> "${GITHUB_OUTPUT}"
+          fi
+          exit 0
+
+      - name: Report validation failure as an issue
+        if: steps.merge.outputs.status == 'merged' && steps.validate.outputs.status != 'passed'
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.upstream.outputs.tag }}"
+          {
+            echo "Merging upstream \`${TAG}\` succeeded, but validation (typecheck/tests/build) failed."
+            echo
+            echo "No branch or tag was pushed and \`${FORK_BRANCH}\` was not modified."
+            echo
+            echo "### Validation log"
+            echo '```'
+            tail -n 250 validation.log
+            echo '```'
+          } > validation-issue.md
+          gh issue create \
+            --title "Upstream sync validation failed: ${TAG}" \
+            --body-file validation-issue.md
+          exit 1
+
+      - name: Push fork branch, tag release and trigger build
+        if: steps.merge.outputs.status == 'merged' && steps.validate.outputs.status == 'passed'
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.check.outputs.next }}"
+          UPSTREAM_TAG="${{ steps.upstream.outputs.tag }}"
+          git tag -a "${TAG}" -m "Fork release ${TAG} based on upstream ${UPSTREAM_TAG}"
+          git push origin "HEAD:${FORK_BRANCH}"
+          git push origin "refs/tags/${TAG}"
+          gh workflow run build-release.yml --ref "${TAG}" -f "tag=${TAG}"
+          echo "Created ${TAG} and dispatched build-release.yml"

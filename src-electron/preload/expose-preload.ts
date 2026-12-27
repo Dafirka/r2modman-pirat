@@ -8,6 +8,7 @@ import * as zip from './zip-preload';
 import * as appGlobals from "./app-preload-globals";
 import * as electron from "./electron-preload";
 import * as download from './download-preload';
+import { customBridge } from '../../src/custom/electron/preload';
 
 contextBridge.exposeInMainWorld('node', {
     path: path,
@@ -21,3 +22,4 @@ contextBridge.exposeInMainWorld('app', appGlobals);
 contextBridge.exposeInMainWorld('zip', zip);
 contextBridge.exposeInMainWorld('electron', electron);
 contextBridge.exposeInMainWorld('download', download);
+contextBridge.exposeInMainWorld('custom', customBridge);

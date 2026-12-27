@@ -26,6 +26,7 @@
                 </template>
             </ActivityDropdown>
         </div>
+        <NoSteamCheckbox />
     </Teleport>
     <Teleport to="#activity-bar__right">
         <div class="refresh-indicator non-selectable" v-if="modListRefreshProgress !== undefined" :title="modListRefreshStatus">
@@ -43,6 +44,7 @@ import { State } from '../../store';
 import { ActivityDropdown } from '../all';
 import { useGameImageComposable } from '../composables/GameImageComposable';
 import { useI18n } from 'vue-i18n';
+import NoSteamCheckbox from '../../custom/components/NoSteamCheckbox.vue';
 
 const store = getStore<State>();
 const router = useRouter();

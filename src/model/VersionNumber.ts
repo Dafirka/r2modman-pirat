@@ -9,7 +9,8 @@ export default class VersionNumber {
 
     // constructor shouldn't return null, as a version of 0.0.0 is still reasonable.
     public constructor(versionNumber: string) {
-        const splitNumbers: string[] = versionNumber.split('.');
+        const baseVersion = versionNumber.trim().replace(/^v/i, '').split('-')[0]!.split('+')[0]!;
+        const splitNumbers: string[] = baseVersion.split('.');
         try {
             // If split isn't equal to 3 parts.
             if (splitNumbers.length !== 3) {

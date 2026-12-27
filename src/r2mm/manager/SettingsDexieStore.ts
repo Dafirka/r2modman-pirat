@@ -8,6 +8,7 @@ import { Platform } from '../../model/schema/ThunderstoreSchema';
 import { GameSelectionViewMode } from '../../model/enums/GameSelectionViewMode';
 import GameManager from '../../model/game/GameManager'
 import {LaunchType} from "../../model/real_enums/launch/LaunchType";
+import { applyCustomSettingsDefaults } from '../../custom/settings/CustomLaunchSettings';
 
 export const SETTINGS_DB_NAME = "settings";
 
@@ -97,10 +98,12 @@ export default class SettingsDexieStore extends Dexie {
         const get = async () => {
             const latestGlobal = await this.getLatestGlobal();
             const latestGameSpecific = await this.getLatestGameSpecific();
-            return {
+            const holder = {
                 global: latestGlobal,
                 gameSpecific: latestGameSpecific
             };
+            applyCustomSettingsDefaults(holder);
+            return holder;
         };
 
         return await this.transaction("rw!", this.global, this.games, get);

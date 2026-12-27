@@ -6,6 +6,7 @@ import { hookZipIpc } from 'app/src-electron/ipc/zip-hook';
 import { hookElectronIpc } from 'app/src-electron/ipc/electron-hook';
 import {hookOsIpc} from "app/src-electron/ipc/node-os-impl";
 import { hookDownloadIpc } from 'app/src-electron/ipc/download-hook';
+import { hookCustomIpc } from '../../src/custom/electron/init';
 
 export function hookIpc(browserWindow: BrowserWindow) {
     hookPathIpc(browserWindow);
@@ -15,4 +16,5 @@ export function hookIpc(browserWindow: BrowserWindow) {
     hookZipIpc(browserWindow);
     hookElectronIpc(browserWindow);
     hookDownloadIpc(browserWindow);
+    hookCustomIpc(browserWindow);
 }

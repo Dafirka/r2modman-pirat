@@ -1,5 +1,5 @@
 import { ipcMain, dialog, App, BrowserWindow } from 'electron';
-import electronUpdater from 'electron-updater';
+import { requestForkUpdateCheckFromNotification } from '../src/custom/electron/updater';
 import os from 'os';
 import { fileURLToPath } from 'url';
 import path from 'path';
@@ -21,7 +21,7 @@ ipcMain.on('get-browser-window', () => {
 
 ipcMain.on('update-app', () => {
     if (process.env.FLATPAK_ID) return;
-    electronUpdater.autoUpdater.checkForUpdatesAndNotify();
+    requestForkUpdateCheckFromNotification();
 });
 
 ipcMain.on('install-via-thunderstore', (installString) => {

@@ -22,6 +22,7 @@
                             </template>
                         </ActivityDropdown>
                     </div>
+                    <CustomUpdateButton />
                 </div>
             </div>
         </div>
@@ -79,6 +80,7 @@ import { GameImageProviderImplementation } from './r2mm/image/GameImageProviderI
 import { useI18n } from 'vue-i18n';
 import { ActivityDropdown, SelectOverlay } from './components/all';
 import LocaleManager from './r2mm/manager/LocaleManager';
+import CustomUpdateButton from './custom/components/CustomUpdateButton.vue';
 
 const store = baseStore;
 const router = useRouter();
@@ -244,6 +246,7 @@ main {
         flex-direction: row-reverse;
         gap: 1rem;
         align-items: center;
+        flex-shrink: 0;
     }
 }
 

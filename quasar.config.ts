@@ -110,11 +110,15 @@ export default defineConfig((ctx: QuasarContext) => {
             win: {
                 publish: {
                     provider: 'github',
+                    owner: 'Dafirka',
+                    repo: 'r2modman-pirat',
                 },
             },
             linux: {
                 publish: {
                     provider: 'github',
+                    owner: 'Dafirka',
+                    repo: 'r2modman-pirat',
                 },
             },
 
@@ -253,10 +257,17 @@ export default defineConfig((ctx: QuasarContext) => {
 
                 appId: 'ebkr-r2modman',
                 compression: 'store',
+                publish: [{
+                    provider: 'github',
+                    owner: 'Dafirka',
+                    repo: 'r2modman-pirat',
+                    releaseType: 'release',
+                }],
 
                 win: {
-                    target: ['nsis', 'portable'],
+                    target: ['nsis'],
                     icon: 'src/assets/icon.ico',
+                    artifactName: 'r2modman-pirat-Setup-${version}.${ext}',
                 },
                 nsis: {
                     oneClick: false,
@@ -267,14 +278,15 @@ export default defineConfig((ctx: QuasarContext) => {
                 },
                 linux: {
                     target: !skipPackaging
-                        ? ['AppImage', 'tar.gz', 'deb', 'rpm', 'pacman']
+                        ? ['AppImage', 'deb']
                         : 'dir',
                     icon: 'src/assets/icon',
-                    maintainer: 'ebkr',
-                    vendor: 'ebkr',
+                    maintainer: 'Dafirka',
+                    vendor: 'Dafirka',
                     synopsis: 'Risk of Rain 2 Mod Manager',
                     category: 'Game',
                     mimeTypes: ['x-scheme-handler/ror2mm'],
+                    artifactName: 'r2modman-pirat-${version}-${arch}.${ext}',
                 },
                 mac: {
                     category: 'games',

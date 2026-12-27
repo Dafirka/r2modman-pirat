@@ -69,7 +69,7 @@ export default class ManagerSettings {
     }
 
 
-    private async save() {
+    public async save() {
         await ManagerSettings.DEXIE_STORE.save(ManagerSettings.CONTEXT);
     }
 
