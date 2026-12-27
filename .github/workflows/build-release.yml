@@ -39,6 +39,22 @@ jobs:
           ref: ${{ inputs.tag || github.ref }}
           fetch-depth: 0
 
+      - name: Ensure unzip is available (Windows)
+        if: matrix.platform == 'win'
+        shell: bash
+        run: |
+          set -euo pipefail
+          UNZIP_EXE="$(command -v unzip || true)"
+          if [ -n "${UNZIP_EXE}" ]; then
+            if [ -f "${UNZIP_EXE}.exe" ]; then UNZIP_EXE="${UNZIP_EXE}.exe"; fi
+            WIN_UNZIP="$(cygpath -w "${UNZIP_EXE}")"
+            mkdir -p "${RUNNER_TEMP}/unzip-bin"
+            printf '@echo off\r\n"%s" %%*\r\n' "${WIN_UNZIP}" > "${RUNNER_TEMP}/unzip-bin/unzip.cmd"
+            cygpath -w "${RUNNER_TEMP}/unzip-bin" >> "${GITHUB_PATH}"
+          else
+            choco install unzip -y --no-progress
+          fi
+
       - name: Setup mise
         uses: jdx/mise-action@v3
         with:
