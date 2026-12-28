@@ -1,134 +1,69 @@
-> [!WARNING]
-> There has been a rise in third-party redistribution sites which are claiming to be official.
->
-> There are only three legitimate places to download r2modman which are:
->
-> - [Thunderstore](https://thunderstore.io/package/ebkr/r2modman/)
-> - [GitHub](https://github.com/ebkr/r2modmanPlus/releases/latest)
-> - [ebkr.dev](https://r2builds.ebkr.dev/) (for hosted Flatpak builds)
+# r2modman-pirat
 
-# r2modman
+Форк [r2modman](https://github.com/ebkr/r2modmanPlus) для управления модами Thunderstore с расширенной поддержкой запуска игр без Steam, работы с Windows-играми на Linux и сторонними ярлыками Steam.
 
-[![Discord](https://img.shields.io/discord/727304496522461185?label=r2modman%20Discord&style=for-the-badge)](https://discord.gg/jE2zWHY)
+> **Важно:** репозиторий не связан с авторами оригинального r2modmanPlus. По всем вопросам, относящимся к добавленным режимам запуска и автообновлению форка, обращайтесь в Issues этого репозитория.
 
-[![GitHub](https://img.shields.io/github/license/ebkr/r2modmanPlus?color=orange&style=for-the-badge)](https://github.com/ebkr/r2modmanPlus)
+## Основные отличия от оригинала
 
-| [Features](#features) | [What is a mod manager?](#what-is-a-mod-manager) | [Installing](#installing) | [Help](#help) | [Feedback and suggestions](#feedback-and-suggestions) | [Changelog](#changelog) | [Screenshots](#screenshots) |
-|---|---|---|---|---|---|---|
+- **Direct launch (no Steam):** прямой запуск исполняемого файла игры без клиента Steam.
+- **Поиск и выбор раннеров на Linux:** автоматическое определение `wine`, `umu-run`, `Proton` и `GE-Proton` в `PATH`, стандартных папках Steam, Flatpak Steam и `compatibilitytools.d`, а также ручной выбор файла или скрипта-обёртки. При запуске Windows `.exe` без заданной обёртки открывается окно выбора раннера с возможностью запомнить выбор для игры и профиля.
+- **Корректный запуск через Wine / Proton / umu-run:**
+  - безопасная передача аргументов без shell-склейки (поддерживаются пути с пробелами, скобками и спецсимволами);
+  - автоматический `WINEDLLOVERRIDES="winhttp=n,b"`, если переменная не переопределена пользователем;
+  - отдельный префикс Proton на каждую игру, профиль и путь раннера с переменными `STEAM_COMPAT_CLIENT_INSTALL_PATH` и `STEAM_COMPAT_DATA_PATH`.
+- **Third-party Steam game (сторонние ярлыки Steam):**
+  - корректный пересчёт 64-битного `GameID` из `shortcuts.vdf` (с учётом signed `int32` формата `appid`);
+  - устойчивый запуск `steam://rungameid/<gameId>` на Linux с очисткой переменных окружения AppImage (`LD_LIBRARY_PATH`, `APPDIR`, `APPIMAGE`, `LD_PRELOAD` и др.) и цепочкой fallback: нативный `steam` → Flatpak `com.valvesoftware.Steam` → `xdg-open` → `shell.openExternal`;
+  - генерация готовой строки Steam `LaunchOptions` (пресеты **Modded** и **Vanilla**) с безопасным экранированием путей загрузчика (BepInEx/Doorstop, MelonLoader), сохранением пользовательских флагов и без дублирования `%command%`;
+  - копирование строки или безопасная запись в `shortcuts.vdf` (типизированный бинарный VDF-writer, резервная копия `shortcuts.vdf.bak`, атомарная замена и блокировка перезаписи, пока Steam запущен);
+  - проверка `LaunchOptions` перед запуском **Start modded** и диалог предупреждения, если в ярлыке не хватает `WINEDLLOVERRIDES` или аргументов загрузчика.
+- **Локализация и автообновление:** добавленные настройки и диалоги переведены на русский и английский языки. Автообновление работает из релизов этого форка для установок AppImage с правом записи (`.deb`, Flatpak и режим разработки автообновление не поддерживают).
 
-## Features
-- Support for Risk of Rain 2, Dyson Sphere Program, Valheim, GTFO, BONEWORKS, and more
-- A clean user interface designed to make modding as simple as possible
-- Safer mod installation allowing you to play the game through Steam normally
-- Mod profiles to switch between different sets of mods quickly and easily
-- Export profiles to easily share both your mods and configs with friends
-- Download and install mods directly from the manager
-- View and update any outdated mods
-- Edit configs directly from the manager
-- Auto-updates
-- And more!
+## Установка (Linux)
 
-## What is a mod manager?
-It's quite simple really, a mod manager is an application to make it easier to control which mods you have installed.
+Актуальные сборки публикуются в разделе [Releases](https://github.com/Dafirka/r2modman-pirat/releases):
 
-You can choose to update, enable/disable or even uninstall mods with a simple click, all whilst keeping it available on another profile.
+- **AppImage** (`r2modman-pirat-<version>-x86_64.AppImage`) — скачайте файл, сделайте его исполняемым и запустите:
+  ```bash
+  chmod +x r2modman-pirat-*.AppImage
+  ./r2modman-pirat-*.AppImage
+  ```
+- **`.deb`** — пакет для систем на базе Debian/Ubuntu (без встроенного автообновления).
 
-## Installing
+## Использование
 
-### Windows
-1. Click "Manual Download" on Thunderstore.
-2. Inside the downloaded **.zip** file. Run the "r2modman Setup X.X.X.exe" (where X.X.X is the current version).
-3. Follow the steps in the installer.
+### 1. Direct launch (no Steam)
 
-### Linux
+1. Откройте профиль игры → **Settings** → раздел режима запуска и выберите **Direct launch (no Steam)**.
+2. Укажите папку игры и исполняемый файл.
+3. На Linux для `.exe`-файлов выберите раннер через кнопку **«Найти раннеры»** (либо укажите путь к `wine`, `umu-run`, `Proton` или своему скрипту вручную). Если поле обёртки оставить пустым, при нажатии **Start modded** появится окно выбора раннера.
 
-If you are on Linux, please do not install the `.exe` files of r2modman. Instead, use one of the following methods:
+### 2. Third-party Steam game
 
-#### Steam Deck
+1. Добавьте игру в Steam как стороннюю игру (если ещё не добавлена) и перезапустите Steam, чтобы запись сохранилась в `shortcuts.vdf`.
+2. В настройках профиля `r2modman-pirat` выберите **Third-party Steam game** и нужный ярлык из списка (подставится 64-битный `Steam GameID`).
+3. В блоке **Steam LaunchOptions** выберите пресет (**Modded** или **Vanilla**) и примените параметры одним из двух способов:
+   - **Скопировать параметры запуска Steam** и вставить строку в свойства ярлыка в Steam (**Свойства → Общие → Параметры запуска**).
+   - Полностью закрыть Steam и нажать **«Записать в shortcuts.vdf»** — программа создаст `shortcuts.vdf.bak` и атомарно обновит поле `LaunchOptions` нужного ярлыка.
+4. Запустите игру кнопкой **Start modded**. Программа открывает `steam://rungameid/<gameId>` без конфликтующего суффикса `//args`; если в `shortcuts.vdf` не хватает нужных параметров, появится окно с предложением скопировать строку, открыть настройки, запустить всё равно или отменить запуск.
 
-The Steam Deck relies on Flatpak installations if you'd like to use r2modman in game mode.
+> **Совет для Linux / Flatpak Steam:**
+> - Если система не знает, чем открывать `steam://`, проверьте `xdg-mime query default x-scheme-handler/steam` и при пустом выводе привяжите обработчик (`steam.desktop` или `com.valvesoftware.Steam.desktop`).
+> - Если Steam установлен как Flatpak, убедитесь, что у него есть доступ к папке профиля `r2modman-pirat` и директории с игрой.
 
-If you prefer to run the manager in desktop mode, you can use either the Flatpak (recommended) or the AppImage.
+## Разработка и сборка
 
-#### Flatpak and AppImage
-
-1. Click "Manual Download" on Thunderstore.
-2. Extract the downloaded **.zip** file.
-2. Inside the extracted folder, there will be:
-  - A `flatpak-setup.sh` file. Run this script if you want to install r2modman via Flatpak. (Recommended).
-  - An AppImage file for regular usage. This file may need to be marked as executable (`chmod +x <filename>.AppImage`).
-
-The `flatpak-setup.sh` script consists of:
 ```bash
-flatpak remote-add --if-not-exists r2builds https://r2builds.ebkr.dev/flatpak/r2modman.flatpakrepo
-flatpak install -y r2builds io.github.ebkr.r2modman
+pnpm run typecheck
+pnpm run test
+pnpm run build-linux
 ```
 
-You will need elevated privileges (sudo) to run the `flatpak-setup.sh` script or the commands as listed above.
+Релизные сборки Linux (`.AppImage`, `.deb`, `latest-linux.yml`) собираются через GitHub Actions workflow `.github/workflows/build-release.yml` (**Build and release fork**) при отправке тега вида `v3.2.22-custom.X`.
 
-If you'd prefer not to use sudo/elevated privileges to install the Flatpak, then you can run the following manually:
-```bash
-flatpak remote-add --user --if-not-exists r2builds http://r2builds.ebkr.dev/flatpak/r2modman.flatpakrepo
-flatpak install --user io.github.ebkr.r2modman
-```
+Подробный список изменений по версиям доступен в [`CHANGELOG.md`](CHANGELOG.md).
 
-#### Platform-specific builds
+## Благодарности и лицензия
 
-_If you'd prefer to install platform specific builds then you can find them under the latest GitHub release on the ebkr/r2modmanPlus repository_
-
-Platform builds:
- - deb
- - rpm
- - pacman
- - tar.gz
-
- You can access the list of release files here: https://github.com/ebkr/r2modmanPlus/releases/latest
-
- _Problems with Linux builds should be reported in the [r2modman discord](https://discord.gg/jE2zWHY)._
-
-#### Note
-- Temporary workaround to force Proton on Linux systems
-    - Place a `.forceproton` file in the game directory whilst a solution is in development
-
-## Updating
-r2modman will automatically download any available updates whilst you use it.
-
-If an update has been downloaded, it will be installed once you have closed the application.
-
-## Help
-### Manager errors:
-1. Check the [wiki](https://github.com/ebkr/r2modmanPlus/wiki).
-2. If you can't find the solution, join the community modding discord and ask for help in the appropriate channels.
-
-### Mod errors:
-1. Join the relevant community modding discord and ask for help in the appropriate channels.
-
-## Feedback and suggestions
-It's encouraged to provide as much feedback as you'd like, and fully open to criticism.
-
-Suggestions are welcome and there are already some suggestions that have made it in to the manager!
-From small features such as always-expanded cards, all the way to larger features such as code-based profile exports.
-
-The only thing you have to consider when suggesting a feature is the impact it will have on users who don't have a lot of experience with computers.
-
-## Screenshots
-
-Game selection
-
-![](https://r2modman-readme-assets.ebkr.dev/GameSelection.png)
-
-Installed mod view
-
-![](https://r2modman-readme-assets.ebkr.dev/InstalledList.png)
-
-Online mods
-
-![](https://r2modman-readme-assets.ebkr.dev/OnlineList.png)
-
-Config editor
-
-![](https://r2modman-readme-assets.ebkr.dev/ConfigEditor.png)
-
-Profiles
-
-![](https://r2modman-readme-assets.ebkr.dev/ProfileSelection.png)
+Основано на оригинальном проекте [ebkr/r2modmanPlus](https://github.com/ebkr/r2modmanPlus). Условия использования и лицензия соответствуют файлу `LICENSE` в этом репозитории.
